@@ -136,7 +136,7 @@ function loadViaBlob(u){
 var inflightImg={};
 function loadAnyImage(u){
   if(inflightImg[u]) return inflightImg[u];
-  var tries=[ loadImage(IMG(u,1200),true), loadImage('https://cors.eu.org/'+u,true), loadViaBlob(u), loadImage(u,true) ];
+  var tries=[ loadImage(u,true), loadImage(IMG(u,1400),true), loadImage('https://cors.eu.org/'+u,true), loadViaBlob(u) ];
   var cap = new Promise(function(_,rej){ setTimeout(function(){ rej(new Error('img-timeout')); }, 15000); });
   var p = (Promise.any ? Promise.any(tries.concat([cap])) : tries[0].catch(function(){ return tries[1]; }).catch(function(){ return tries[2]; }).catch(function(){ return tries[3]; }))
     .then(function(im){ delete inflightImg[u]; return im; },
@@ -946,18 +946,17 @@ function start(raw){
   setBusy(true); setNote('بجيب الصورة…'); prog(0.02);
   var p;
   if(isImageUrl(u)){
-    p = loadAnyImage(u).then(function(pg){ state.pages=[u]; return pg; });
+    state.pages=[u];
+    p = Promise.resolve();
   } else {
     p = pageImages(u).then(function(list){
       if(!list.length) throw new Error('no-images');
       state.pages = list;
-      return loadAnyImage(list[0]);
     });
   }
-  p.then(function(page){
-    if(!page) return;
-    state.img = page; updateNav();
-    return work(page);
+  p.then(function(){
+    updateNav();
+    return openPage(0);
   }).catch(function(e){
     setBusy(false); prog(null);
     var m = e && e.message;
