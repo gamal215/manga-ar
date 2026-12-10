@@ -501,7 +501,7 @@ function renderPage(){
 /* ---------- list UI ---------- */
 function drawList(){
   var card=$('#listCard'), ol=$('#list');
-  if(!state.items.length){ card.classList.add('hide'); return; }
+  if(!state.items.length){ card.classList.add('hide'); ol.innerHTML=''; return; }
   card.classList.remove('hide');
   $('#listLbl').textContent = 'الفقاعات (' + state.items.length + ')';
   ol.innerHTML='';
