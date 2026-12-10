@@ -73,6 +73,9 @@
       <span id="pgLabel">صفحة 1 من 1</span>
       <button id="next" class="ghost" aria-label="الصفحة الجاية">◀</button>
     </div>
+    <div class="row" style="margin-top:8px">
+      <button id="allBtn" class="ghost" style="width:100%">ترجم الشابتر كله</button>
+    </div>
   </div>
 
   <div id="pageCard" class="card hide">
@@ -722,6 +725,38 @@ function drawList(){
 }
 function saveCache(){ state.cache[state.idx] = {items: state.items, engine: state.engine}; }
 
+/* ---------- whole chapter in the background ---------- */
+function translateChapter(){
+  if(state.batch || !state.pages.length) return;
+  state.batch=true; setBusy(true);
+  var total=state.pages.length, i=0, ok=0, fail=[];
+  function tick(){
+    if(i>=total) return finish();
+    var k=i++;
+    if(state.cache[k]){ ok++; prog(i/total); return tick(); }
+    setNote('بترجم الشابتر… صفحة '+(k+1)+' من '+total);
+    prog(i/total);
+    return loadAnyImage(state.pages[k]).then(function(pg){
+      var boxes=detectPage(pg);
+      if(!boxes.length){ state.cache[k]={items:[],engine:state.engine}; ok++; return tick(); }
+      var items=boxes.map(function(b){ return {x:b.x,y:b.y,w:b.w,h:b.h,balloon:b.balloon,ja:'',ar:'',state:'wait'}; });
+      return runItems(pg, items, {}).then(function(res){
+        state.cache[k]={items:res.items, engine:state.engine};
+        if(res.ok) ok++;
+        return tick();
+      });
+    }).catch(function(){ fail.push(k+1); return tick(); });
+  }
+  function finish(){
+    state.batch=false; setBusy(false); prog(null);
+    var msg = 'خلص الشابتر: '+ok+' صفحة مترجمة من '+total+'.';
+    if(fail.length) msg += ' '+fail.length+' صفحة مش راضية تتحمل ('+fail.slice(0,6).join('، ')+(fail.length>6?'…':'')+') — افتحهم لوحدهم والصق رابط الصورة.';
+    setNote(msg);
+    updateNav();
+  }
+  tick();
+}
+
 /* ---------- page navigation ---------- */
 function updateNav(){
   var card=$('#navCard');
@@ -730,7 +765,47 @@ function updateNav(){
     $('#pgLabel').textContent='صفحة '+(state.idx+1)+' من '+state.pages.length;
     $('#prev').disabled = state.idx<=0;
     $('#next').disabled = state.idx>=state.pages.length-1;
+    if($('#allBtn')) $('#allBtn').style.display = 'block';
   } else card.classList.add('hide');
+}
+
+function runItems(page, items, hooks){
+  hooks = hooks || {};
+  var done=0, ok=0, queue=[];
+  for(var i=0;i<items.length;i++) queue.push(i);
+  function step(){
+    if(!queue.length) return Promise.resolve();
+    var idx=queue.shift();
+    items[idx].state='ocr';
+    if(hooks.step) hooks.step(done, items.length, items);
+    return ocrSmart(page, items[idx]).then(function(res){
+      var ja=res.txt;
+      items[idx].ja=ja;
+      if(res.silent){
+        if(items[idx].balloon){ items[idx].ar='…'; items[idx].state='done'; ok++; }
+        else items[idx].state='drop';
+        return {ar:'',src:''};
+      }
+      if(!/[\u3040-\u30ff\u3400-\u9fff]/.test(ja)){ items[idx].state='skip'; return {ar:'',src:''}; }
+      return translateJa(ja);
+    }).then(function(tr){
+      if(tr.src && hooks.engine) hooks.engine(tr.src);
+      items[idx].ar=polishAr(tr.ar, items[idx].ja);
+      items[idx].state = tr.ar?'done':'fail';
+      if(tr.ar) ok++;
+    }).catch(function(){
+      items[idx].state = items[idx].balloon ? 'fail' : 'drop';
+    }).then(function(){
+      done++;
+      if(hooks.step) hooks.step(done, items.length, items);
+      return step();
+    });
+  }
+  var runners=[]; for(var c=0;c<4;c++) runners.push(step());
+  return Promise.all(runners).then(function(){
+    var kept = items.filter(function(it){ return it.state!=='skip' && it.state!=='drop'; });
+    return {items:kept, ok:ok, total:items.length};
+  });
 }
 
 function work(page, preBoxes){
@@ -746,48 +821,18 @@ function work(page, preBoxes){
     }
     state.items = boxes.map(function(b){ return {x:b.x,y:b.y,w:b.w,h:b.h,balloon:b.balloon,ja:'',ar:'',state:'wait'}; });
     drawList(); renderPage();
-    var done=0, ok=0, queue=[];
-    for(var i=0;i<state.items.length;i++) queue.push(i);
-    function step(){
-      if(!queue.length) return Promise.resolve();
-      var idx=queue.shift();
-      state.items[idx].state='ocr'; drawList();
-      setNote('بقرا الياباني… '+done+' من '+state.items.length);
-      return ocrSmart(page, state.items[idx]).then(function(res){
-        var ja=res.txt;
-        state.items[idx].ja=ja;
-        if(res.silent){
-          if(state.items[idx].balloon){ state.items[idx].ar='…'; state.items[idx].state='done'; ok++; }
-          else state.items[idx].state='drop';   // no balloon shape found: most likely art, leave it alone
-          return {ar:'',src:''};
-        }
-        if(!/[\u3040-\u30ff\u3400-\u9fff]/.test(ja)){ state.items[idx].state='skip'; return {ar:'',src:''}; }
-        return translateJa(ja);
-      }).then(function(tr){
-        if(tr.src) state.engine=tr.src;
-        state.items[idx].ar=polishAr(tr.ar, state.items[idx].ja);
-        state.items[idx].state = tr.ar?'done':'fail';
-        if(tr.ar) ok++;
-      }).catch(function(){
-        var it=state.items[idx];
-        if(it.balloon){ it.state='fail'; }
-        else { it.state='drop'; }
-      }).then(function(){
-        done++; prog(done/state.items.length);
-        drawList(); renderPage();
-        setNote('بقرا الياباني… '+done+' من '+state.items.length);
-        return step();
-      });
-    }
-    var runners=[]; for(var c=0;c<4;c++) runners.push(step());
-    return Promise.all(runners).then(function(){
-      var total = state.items.length;
-      state.items = state.items.filter(function(it){ return it.state!=='skip' && it.state!=='drop'; });
+    return runItems(page, state.items, {
+      engine: function(src){ state.engine=src; },
+      step: function(done,total,items){
+        state.items=items; prog(done/total); drawList(); renderPage();
+        setNote('بقرا الياباني… '+done+' من '+total);
+      }
+    }).then(function(res){
+      state.items = res.items;
+      var ok = res.ok, total = res.total;
       var missed = state.items.filter(function(it){ return it.state==='fail'; }).length;
-      var low = state.items.filter(function(it){ return it.lowConf; }).length;
       var word = ok===1 ? 'فقاعة واحدة' : ok===2 ? 'فقاعتين' : (ok>=3 && ok<=10 ? ok+' فقاعات' : ok+' فقاعة');
-      var tail = low ? (' و'+low+' فقاعات مش واضحة حطيت فيها «…»، اكتبهم بإيدك من تحت.') : '';
-      setNote(ok ? ('خلصت: '+word+' من '+total+' اتقرت واتترجمت.'+tail+(missed? ' فقاعة واحدة معرفتش أقراها، اكتبها بإيدك من «عدّل النص».':'')+' راجع النص تحت وعدّل أي فقاعة غلط.')
+      setNote(ok ? ('خلصت: '+word+' من '+total+' اتقرت واتترجمت.'+(missed? ' فقاعة واحدة معرفتش أقراها، اكتبها بإيدك من «عدّل النص».':'')+' راجع النص تحت وعدّل أي فقاعة غلط.')
                  : 'مقدرتش أقرا الفقاعات. اضغط «أضف فقاعة» وعلّم على الفقاعة بإيدك.');
       prog(null); setBusy(false); drawList(); saveCache(); prefetchNext();
     });
@@ -858,6 +903,7 @@ try{ fetchT(SPACES[0]+'/config', 20000).catch(function(){}); }catch(e){}
 $('#go').onclick = function(){ start($('#url').value); };
 $('#url').addEventListener('keydown', function(e){ if(e.key==='Enter') start($('#url').value); });
 $('#url').addEventListener('input', function(){ $('#go').disabled = state.busy || !$('#url').value.trim(); });
+$('#allBtn').onclick = function(){ translateChapter(); };
 $('#prev').onclick = function(){ openPage(state.idx-1); };
 $('#next').onclick = function(){ openPage(state.idx+1); };
 $('#file').onchange = function(e){
