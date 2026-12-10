@@ -428,6 +428,22 @@ function ocrCrop(img, box, pad, scale){
   });
 }
 
+function inkRatio(img, box){
+  var pad=3;
+  var x=Math.max(0,Math.round(box.x-pad)), y=Math.max(0,Math.round(box.y-pad));
+  var w=Math.min(img.naturalWidth-x, Math.round(box.w+pad*2));
+  var h=Math.min(img.naturalHeight-y, Math.round(box.h+pad*2));
+  if(w<3||h<3) return 1;
+  var k=Math.min(1, 90/Math.max(w,h));
+  var sc=document.createElement('canvas');
+  sc.width=Math.max(3,Math.round(w*k)); sc.height=Math.max(3,Math.round(h*k));
+  var c=sc.getContext('2d');
+  try{ c.drawImage(img, x,y,w,h, 0,0,sc.width,sc.height); }catch(e){ return 1; }
+  var d=c.getImageData(0,0,sc.width,sc.height).data, dark=0, n=sc.width*sc.height;
+  for(var i=0;i<d.length;i+=4){ if((d[i]*0.3+d[i+1]*0.59+d[i+2]*0.11) < 150) dark++; }
+  return dark/n;
+}
+
 function ocrSmart(img, it){
   var tries = [
     {box:it, pad:7, scale:1.5},
@@ -448,8 +464,12 @@ function ocrSmart(img, it){
     }).catch(function(){ return next(k+1); });
   }
   return next(0).then(function(txt){
-    if(!txt) throw new Error('empty');
-    return txt;
+    // dots only means the engine saw no words (a silent reaction bubble, or art it mistook for text)
+    if(txt && /^[\u2026\u3001\u3002\u30fb\u30fc\uff0e.\-\s]+$/.test(txt)) return {txt:'…', silent:true};
+    if(txt) return {txt:txt, silent:false};
+    var ink = inkRatio(img, it);
+    if(ink < 0.035) return {txt:'…', silent:true};
+    throw new Error('empty');
   });
 }
 
@@ -638,8 +658,14 @@ function work(page, preBoxes){
       var idx=queue.shift();
       state.items[idx].state='ocr'; drawList();
       setNote('بقرا الياباني… '+done+' من '+state.items.length);
-      return ocrSmart(page, state.items[idx]).then(function(ja){
+      return ocrSmart(page, state.items[idx]).then(function(res){
+        var ja=res.txt;
         state.items[idx].ja=ja;
+        if(res.silent){
+          if(state.items[idx].balloon){ state.items[idx].ar='…'; state.items[idx].state='done'; ok++; }
+          else state.items[idx].state='drop';   // no balloon shape found: most likely art, leave it alone
+          return {ar:'',src:''};
+        }
         if(!/[\u3040-\u30ff\u3400-\u9fff]/.test(ja)){ state.items[idx].state='skip'; return {ar:'',src:''}; }
         return translateJa(ja);
       }).then(function(tr){
@@ -647,17 +673,19 @@ function work(page, preBoxes){
         state.items[idx].ar=polishAr(tr.ar, state.items[idx].ja);
         state.items[idx].state = tr.ar?'done':'fail';
         if(tr.ar) ok++;
-      }).catch(function(){ state.items[idx].state='fail'; }).then(function(){
+      }).catch(function(){ state.items[idx].state = state.items[idx].balloon ? 'fail' : 'drop'; }).then(function(){
         done++; prog(done/state.items.length);
         drawList(); renderPage();
         setNote('بقرا الياباني… '+done+' من '+state.items.length);
         return step();
       });
     }
-    var runners=[]; for(var c=0;c<3;c++) runners.push(step());
+    var runners=[]; for(var c=0;c<4;c++) runners.push(step());
     return Promise.all(runners).then(function(){
-      state.items = state.items.filter(function(it){ return it.state!=='skip'; });
-      setNote(ok ? ('خلصت: '+ok+' فقاعة من '+state.items.length+' اتقرت واتترجمت. راجع النص تحت وعدّل أي فقاعة غلط.')
+      var total = state.items.length;
+      state.items = state.items.filter(function(it){ return it.state!=='skip' && it.state!=='drop'; });
+      var missed = state.items.filter(function(it){ return it.state==='fail'; }).length;
+      setNote(ok ? ('خلصت: '+ok+' فقاعة من '+total+' اتقرت واتترجمت.'+(missed? ' فقاعة واحدة معرفتش أقراها، اكتبها بإيدك من «عدّل النص».':'')+' راجع النص تحت وعدّل أي فقاعة غلط.')
                  : 'مقدرتش أقرا الفقاعات. اضغط «أضف فقاعة» وعلّم على الفقاعة بإيدك.');
       prog(null); setBusy(false); drawList(); saveCache(); prefetchNext();
     });
