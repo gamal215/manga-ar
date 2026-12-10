@@ -905,8 +905,11 @@ function runItems(page, items, hooks){
       return translateJa(ja);
     }).then(function(tr){
       if(tr.src && hooks.engine) hooks.engine(tr.src);
-      items[idx].ar=polishAr(tr.ar, items[idx].ja);
-      items[idx].state = tr.ar?'done':'fail';
+      var ar2 = polishAr(tr.ar, items[idx].ja);
+      var jaLen = (items[idx].ja||'').length;
+      if(ar2 && jaLen > 40 && ar2.length < jaLen*0.22){ items[idx].state='fail'; return; }
+      items[idx].ar=ar2;
+      items[idx].state = ar2?'done':'fail';
       if(tr.ar) ok++;
     }).catch(function(){
       items[idx].state = items[idx].balloon ? 'fail' : 'drop';
@@ -918,7 +921,12 @@ function runItems(page, items, hooks){
   }
   var runners=[]; for(var c=0;c<4;c++) runners.push(step());
   return Promise.all(runners).then(function(){
-    var kept = items.filter(function(it){ return it.state!=='skip' && it.state!=='drop'; });
+    var pageArea = page.naturalWidth*page.naturalHeight;
+    var kept = items.filter(function(it){
+      if(it.state==='skip' || it.state==='drop') return false;
+      if(it.w*it.h < pageArea*0.0025 && (it.ja||'').length < 6 && !it.balloon) return false;  // a speck, not a bubble
+      return true;
+    });
     return {items:kept, ok:ok, total:items.length};
   });
 }
