@@ -30,9 +30,6 @@
   .bar{margin-top:12px;height:6px;border-radius:99px;background:rgba(0,0,0,.08);overflow:hidden}
   .bar>i{display:block;height:100%;width:0;background:var(--green);transition:width .3s}
   canvas{width:100%;height:auto;display:block;border-radius:10px;background:#111;box-shadow:0 2px 14px rgba(0,0,0,.18)}
-  .thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(82px,1fr));gap:8px}
-  .thumbs button{padding:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#eee;height:110px}
-  .thumbs img{width:100%;height:100%;object-fit:cover;display:block}
   ol.list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
   li.item{border:1px solid var(--line);border-radius:12px;padding:10px}
   li.item.sel{border-color:var(--gold);box-shadow:0 0 0 1px var(--gold)}
@@ -43,14 +40,15 @@
   textarea{width:100%;min-height:62px;padding:10px 12px;font-size:1rem;line-height:1.7;border:1px solid var(--line);
     border-radius:10px;resize:vertical;font-family:inherit}
   .fine{margin:12px 0 0;font-size:.78rem;color:var(--ink2)}
-  footer{margin-top:22px;padding-top:12px;border-top:1px solid var(--line);font-size:.8rem;color:var(--ink2);text-align:center}
+  footer{margin-top:22px;padding-top:12px;border-top:1px solid var(--line);font-size:.8rem;color:var(--ink2);text-align:center;line-height:1.9}
   .hide{display:none!important}
+  #pgLabel{flex:1 1 auto;text-align:center;font-weight:600;font-size:.95rem}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>مانجا بالعربي</h1>
-  <p class="sub">الصق رابط صفحة المانجا أو رابط الصورة، والتطبيق يقرأ الياباني من الفقاعات ويحط العربي مكانها. صفحة واحدة في المرة.</p>
+  <p class="sub">الصق رابط صفحة المانجا أو رابط الصورة، والتطبيق يقرأ الياباني من الفقاعات ويحط العربي مكانها.</p>
 
   <div class="card">
     <p class="lbl">الرابط</p>
@@ -69,9 +67,12 @@
     <div id="bar" class="bar hide"><i></i></div>
   </div>
 
-  <div id="pickCard" class="card hide">
-    <p class="lbl">اختار الصفحة</p>
-    <div id="thumbs" class="thumbs"></div>
+  <div id="navCard" class="card hide">
+    <div class="row" style="align-items:center">
+      <button id="prev" class="ghost" aria-label="الصفحة السابقة">◀</button>
+      <span id="pgLabel">صفحة 1 من 1</span>
+      <button id="next" class="ghost" aria-label="الصفحة الجاية">▶</button>
+    </div>
   </div>
 
   <div id="pageCard" class="card hide">
@@ -99,42 +100,56 @@ var $ = function(s){ return document.querySelector(s); };
 var PROXY = function(u){ return 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u); };
 var IMG = function(u, w){ return 'https://images.weserv.nl/?url=' + encodeURIComponent(u.replace(/^https?:\/\//,'')) + '&w=' + (w||1400) + '&output=jpg&q=88'; };
 var SPACES = ['https://gryan-galario-manga-ocr-demo.hf.space','https://hsiaoseanhs-manga-ocr-demo.hf.space'];
+var FONT = '"Noto Naskh Arabic","Noto Sans Arabic",Tahoma,"Segoe UI",Arial,sans-serif';
 
-var state = { img:null, items:[], sel:null, addMode:false, busy:false, engine:'' };
+var state = { pages:[], idx:0, img:null, items:[], sel:null, addMode:false, busy:false, engine:'', cache:{} };
 
 function setNote(t){ var n=$('#note'); if(!t){n.classList.add('hide');return;} n.textContent=t; n.classList.remove('hide'); }
 function setErr(t){ var n=$('#err'); if(!t){n.classList.add('hide');return;} n.textContent=t; n.classList.remove('hide'); }
-function prog(p){ var b=$('#bar'); if(p==null){b.classList.add('hide');return;} b.classList.remove('hide'); b.firstElementChild.style.width = Math.round(p*100)+'%'; }
+function prog(p){ var b=$('#bar'); if(p==null){b.classList.add('hide');b.firstElementChild.style.width='0';return;} b.classList.remove('hide'); b.firstElementChild.style.width = Math.round(p*100)+'%'; }
+function setBusy(b){ state.busy=b; $('#go').disabled = b || !$('#url').value.trim(); }
 
+function fetchT(url, ms){
+  var ctrl = new AbortController();
+  var t = setTimeout(function(){ ctrl.abort(); }, ms||25000);
+  return fetch(url, {signal: ctrl.signal}).then(function(r){ clearTimeout(t); return r; })
+    .catch(function(e){ clearTimeout(t); throw e; });
+}
 function loadImage(src, cross){
   return new Promise(function(res,rej){
     var im = new Image();
     if(cross) im.crossOrigin = 'anonymous';
-    im.onload = function(){ res(im); };
-    im.onerror = function(){ rej(new Error('load-fail')); };
+    im.onload = function(){ clearTimeout(to); res(im); };
+    im.onerror = function(){ clearTimeout(to); rej(new Error('load-fail')); };
+    var to = setTimeout(function(){ rej(new Error('load-timeout')); }, 30000);
     im.src = src;
   });
 }
+function loadViaBlob(u){
+  return fetchT('https://api.allorigins.win/raw?url='+encodeURIComponent(u), 45000)
+    .then(function(r){ if(!r.ok) throw new Error('proxy-'+r.status); return r.blob(); })
+    .then(function(b){ var url=URL.createObjectURL(b); return loadImage(url,false).then(function(im){ setTimeout(function(){ URL.revokeObjectURL(url); }, 60000); return im; }); });
+}
 function loadAnyImage(u){
-  return loadImage(u,true).catch(function(){ return loadImage(IMG(u),true); });
+  return loadImage(u,true)
+    .catch(function(){ return loadImage(IMG(u),true); })
+    .catch(function(){ return loadViaBlob(u); });
 }
 function isImageUrl(u){
-  try{
-    var p = new URL(u).pathname;
-    return /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(p);
-  }catch(e){ return false; }
+  try { return /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(new URL(u).pathname); } catch(e){ return false; }
 }
+
 function pageImages(pageUrl){
   var md = pageUrl.match(/mangadex\.org\/chapter\/([0-9a-fA-F-]{36})/);
   if(md){
-    return fetch('https://api.mangadex.org/at-home/server/'+md[1]).then(function(r){return r.json();}).then(function(s){
+    return fetchT('https://api.mangadex.org/at-home/server/'+md[1], 20000).then(function(r){return r.json();}).then(function(s){
       var saver = s.chapter.dataSaver && s.chapter.dataSaver.length;
       var list = saver ? s.chapter.dataSaver : s.chapter.data;
       var kind = saver ? 'data-saver' : 'data';
       return list.map(function(f){ return s.baseUrl+'/'+kind+'/'+s.chapter.hash+'/'+f; });
     });
   }
-  return fetch(PROXY(pageUrl)).then(function(r){
+  return fetchT(PROXY(pageUrl), 30000).then(function(r){
     if(!r.ok) throw new Error('proxy-'+r.status);
     return r.text();
   }).then(function(html){
@@ -148,26 +163,14 @@ function pageImages(pageUrl){
         if(seen[abs]) return; seen[abs]=1; out.push(abs);
       });
     });
-    return out.slice(0,40);
+    return out.slice(0,60).filter(function(x){ return !/\.(svg|gif)(\?|$)/i.test(x); });
   });
 }
 
-function detectBubbles(img, maxW){
-  maxW = maxW || 1000;
-  var scale = Math.min(1, maxW/img.naturalWidth);
-  var w = Math.round(img.naturalWidth*scale), h = Math.round(img.naturalHeight*scale);
-  var cv = document.createElement('canvas'); cv.width=w; cv.height=h;
-  var cx = cv.getContext('2d',{willReadFrequently:true});
-  cx.drawImage(img,0,0,w,h);
-  var d = cx.getImageData(0,0,w,h).data, n = w*h;
-  // dark ink mask (text strokes), ignoring mid greys of screentone
-  var mask = new Uint8Array(n), i, p;
-  for(i=0,p=0;i<n;i++,p+=4){
-    var lum = (d[p]*0.299 + d[p+1]*0.587 + d[p+2]*0.114);
-    if(lum < 105) mask[i]=1;
-  }
-  var label = new Int32Array(n); for(i=0;i<n;i++) label[i]=-1;
-  var stack = new Int32Array(n), blobs=[], id=0;
+/* ---------- detection: text blocks + the balloon around them ---------- */
+function components(mask, w, h, minArea){
+  var n = w*h, label = new Int32Array(n), stack = new Int32Array(n), out = [], id = 0, i;
+  for(i=0;i<n;i++) label[i] = -1;
   for(var start=0;start<n;start++){
     if(!mask[start]||label[start]>=0) continue;
     var sp=0; stack[sp++]=start; label[start]=id;
@@ -186,86 +189,162 @@ function detectBubbles(img, maxW){
       }
     }
     id++;
-    var bw=x1-x0+1, bh=y1-y0+1;
-    // character-sized ink blobs only: text strokes, not panel borders or big art
-    if(area<8 || area>Math.max(3000, 0.004*w*h)) continue;
-    if(bw>Math.max(46, w*0.06) || bh>Math.max(46, w*0.06)) continue;
-    if(bw<2 || bh<2) continue;
-    if(bw*bh > 0.0015*w*h) continue;
-    blobs.push({x0:x0,y0:y0,x1:x1,y1:y1});
+    if(area>=minArea) out.push({x0:x0,y0:y0,x1:x1,y1:y1,area:area});
   }
-  // cluster nearby strokes into text blocks (chars of one bubble sit close together)
+  return out;
+}
+function erode(mask, w, h, passes){
+  var cur = mask;
+  for(var p=0;p<passes;p++){
+    var nxt = new Uint8Array(w*h);
+    for(var y=1;y<h-1;y++){
+      for(var x=1;x<w-1;x++){
+        var i=y*w+x;
+        if(!cur[i]) continue;
+        if(cur[i-1]&&cur[i+1]&&cur[i-w]&&cur[i+w]&&cur[i-w-1]&&cur[i-w+1]&&cur[i+w-1]&&cur[i+w+1]) nxt[i]=1;
+      }
+    }
+    cur = nxt;
+  }
+  return cur;
+}
+
+function detectPage(img, maxW){
+  maxW = maxW || 1000;
+  var scale = Math.min(1, maxW/img.naturalWidth);
+  var w = Math.round(img.naturalWidth*scale), h = Math.round(img.naturalHeight*scale);
+  var cv = document.createElement('canvas'); cv.width=w; cv.height=h;
+  var cx = cv.getContext('2d',{willReadFrequently:true});
+  cx.drawImage(img,0,0,w,h);
+  var d = cx.getImageData(0,0,w,h).data, n=w*h, i, p;
+  var lum = new Uint8Array(n);
+  for(i=0,p=0;i<n;i++,p+=4) lum[i] = Math.round(d[p]*0.299 + d[p+1]*0.587 + d[p+2]*0.114);
+
+  // light mask: used to grow each text block into its own balloon
+  var light = new Uint8Array(n);
+  for(i=0,p=0;i<n;i++,p+=4){
+    var mx=Math.max(d[p],d[p+1],d[p+2]), mn=Math.min(d[p],d[p+1],d[p+2]);
+    if(lum[i]>198 && mx-mn<30) light[i]=1;
+  }
+
+  // 2. text: ink strokes grouped into blocks
+  var ink = new Uint8Array(n);
+  for(i=0;i<n;i++) if(lum[i]<105) ink[i]=1;
+  var strokes = components(ink, w, h, 12).filter(function(b){
+    var bw=b.x1-b.x0+1, bh=b.y1-b.y0+1;
+    if(bw<3||bh<3||bw*bh<12) return false;
+    if(bw>Math.max(46, w*0.06) || bh>Math.max(46, w*0.06)) return false;
+    if(bw*bh > 0.0015*w*h) return false;
+    if(b.area > Math.max(3000, 0.004*w*h)) return false;
+    return true;
+  });
   var pad = Math.max(9, Math.round(w*0.012));
-  var boxes = blobs.map(function(b){ return {x0:b.x0,y0:b.y0,x1:b.x1,y1:b.y1,n:1,ink:(b.x1-b.x0+1)*(b.y1-b.y0+1)}; });
+  var boxes = strokes.map(function(b){ return {x0:b.x0,y0:b.y0,x1:b.x1,y1:b.y1,n:1,ink:(b.x1-b.x0+1)*(b.y1-b.y0+1)}; });
   var merged = true, guard = 0;
   while(merged && guard++ < 40){
     merged = false;
     boxes.sort(function(a,b){ return a.x0-b.x0; });
     var out=[];
     for(var k=0;k<boxes.length;k++){
-      var cur = boxes[k], hit=-1;
+      var cur=boxes[k], hit=-1;
       for(var j=0;j<out.length;j++){
-        var o = out[j];
-        if(cur.x0 <= o.x1+pad && cur.x1 >= o.x0-pad && cur.y0 <= o.y1+pad && cur.y1 >= o.y0-pad){ hit=j; break; }
+        var o=out[j];
+        if(cur.x0<=o.x1+pad && cur.x1>=o.x0-pad && cur.y0<=o.y1+pad && cur.y1>=o.y0-pad){ hit=j; break; }
       }
       if(hit>=0){
-        var o2 = out[hit];
+        var o2=out[hit];
         o2.x0=Math.min(o2.x0,cur.x0); o2.y0=Math.min(o2.y0,cur.y0);
-        o2.x1=Math.max(o2.x1,cur.x1); o2.y1=Math.max(o2.y1,cur.y1); o2.n+=cur.n; o2.ink+=cur.ink;
-        merged = true;
+        o2.x1=Math.max(o2.x1,cur.x1); o2.y1=Math.max(o2.y1,cur.y1);
+        o2.n+=cur.n; o2.ink+=cur.ink;
+        merged=true;
       } else out.push(cur);
     }
     boxes = out;
   }
-  var res=[];
+  var blocks = [];
   for(var m=0;m<boxes.length;m++){
-    var b=boxes[m], bw2=b.x1-b.x0+1, bh2=b.y1-b.y0+1;
-    if(b.n < 5) continue;                     // needs a few characters
-    if(bw2<18 || bh2<18) continue;
-    if(bw2*bh2 > 0.35*w*h) continue;
-    if(bw2 > w*0.42 || bh2 > h*0.42) continue;
-    if((bw2*bh2)/b.n > 3200) continue;
-    var cov = b.ink/(bw2*bh2);
-    if(cov < 0.004 || cov > 0.6) continue;
-    // bubble interiors are light: reject clusters sitting on dark art
+    var b=boxes[m], bw=b.x1-b.x0+1, bh=b.y1-b.y0+1;
+    if(b.n<3) continue;
+    if(bw<12||bh<12) continue;
+    if(bw>0.34*w||bh>0.34*h) continue;
+    var ar2=bw/bh; if(ar2>7||ar2<0.12) continue;
+    if((bw*bh)/b.n > 3600) continue;
+    if(bw*bh > 0.05*w*h && b.n < 45) continue;
+    var cov=b.ink/(bw*bh); if(cov<0.004||cov>0.62) continue;
     var lumSum=0, lumN=0;
     for(var yy2=b.y0; yy2<=b.y1; yy2+=2){
-      for(var xx2=b.x0; xx2<=b.x1; xx2+=2){
-        var pp=(yy2*w+xx2)*4;
-        lumSum += d[pp]*0.299 + d[pp+1]*0.587 + d[pp+2]*0.114; lumN++;
-      }
+      for(var xx2=b.x0; xx2<=b.x1; xx2+=2){ lumSum += lum[yy2*w+xx2]; lumN++; }
     }
-    if(lumN && lumSum/lumN < 150) continue;
-    var ar2 = bw2/bh2;
-    if(ar2>7 || ar2<0.12) continue;
-    res.push({x:b.x0, y:b.y0, w:bw2, h:bh2, score:b.n});
+    if(lumN && lumSum/lumN < 148) continue;
+    blocks.push({x0:b.x0,y0:b.y0,x1:b.x1,y1:b.y1,n:b.n});
   }
-  res.sort(function(a,b){ return b.score-a.score; });
-  var keep=[];
-  for(var r=0;r<res.length && keep.length<26;r++){
-    var cand=res[r], inside=false;
-    for(var s2=0;s2<keep.length;s2++){
-      var kk=keep[s2];
-      if(cand.x>=kk.x-6 && cand.y>=kk.y-6 && cand.x+cand.w<=kk.x+kk.w+6 && cand.y+cand.h<=kk.y+kk.h+6){ inside=true; break; }
+  blocks.sort(function(a,b){ return b.n-a.n; });
+  var kept=[];
+  for(var r=0;r<blocks.length && kept.length<30;r++){
+    var cand=blocks[r], skip=false;
+    for(var s=0;s<kept.length;s++){
+      var kk=kept[s];
+      var ox=Math.max(0, Math.min(cand.x1,kk.x1)-Math.max(cand.x0,kk.x0));
+      var oy=Math.max(0, Math.min(cand.y1,kk.y1)-Math.max(cand.y0,kk.y0));
+      if(ox*oy > 0.5*(cand.x1-cand.x0+1)*(cand.y1-cand.y0+1)){ skip=true; break; }
     }
-    if(!inside){
-      var clash=false;
-      for(var s3=0;s3<keep.length;s3++){
-        var k3=keep[s3];
-        var ox=Math.max(0, Math.min(cand.x+cand.w,k3.x+k3.w)-Math.max(cand.x,k3.x));
-        var oy=Math.max(0, Math.min(cand.y+cand.h,k3.y+k3.h)-Math.max(cand.y,k3.y));
-        if(ox*oy > 0.55*cand.w*cand.h){ clash=true; break; }
-      }
-      if(!clash) keep.push(cand);
-    }
+    if(!skip) kept.push(cand);
   }
-  var inv=1/scale, pad2=Math.round(w*0.008);
-  return keep.map(function(b){
-    return { x:Math.max(0,Math.round((b.x-pad2)*inv)), y:Math.max(0,Math.round((b.y-pad2)*inv)),
-             w:Math.round((b.w+pad2*2)*inv), h:Math.round((b.h+pad2*2)*inv) };
-  }).sort(function(a,b){ return Math.abs(a.y-b.y)>40 ? a.y-b.y : b.x-a.x; });
+
+  // 3. grow each text block into its own balloon by flooding the light area around it
+  function localBalloon(tb){
+    var bw=tb.x1-tb.x0+1, bh=tb.y1-tb.y0+1;
+    var cx=(tb.x0+tb.x1)>>1, cy=(tb.y0+tb.y1)>>1;
+    var wx0=Math.max(1,Math.floor(cx-bw*1.5)), wx1=Math.min(w-2,Math.ceil(cx+bw*1.5));
+    var wy0=Math.max(1,Math.floor(cy-bh*1.5)), wy1=Math.min(h-2,Math.ceil(cy+bh*1.5));
+    var seed=-1, x, y, ring=3;
+    for(var rr=ring; rr<=ring+8 && seed<0; rr++){
+      for(x=tb.x0-rr; x<=tb.x1+rr && seed<0; x++){ var i1=(tb.y0-rr)*w+x; if(tb.y0-rr>0 && light[i1]) seed=i1; }
+      for(x=tb.x0-rr; x<=tb.x1+rr && seed<0; x++){ var i2=(tb.y1+rr)*w+x; if(tb.y1+rr<h-1 && light[i2]) seed=i2; }
+      for(y=tb.y0-rr; y<=tb.y1+rr && seed<0; y++){ var i3=y*w+(tb.x0-rr); if(tb.x0-rr>0 && light[i3]) seed=i3; }
+      for(y=tb.y0-rr; y<=tb.y1+rr && seed<0; y++){ var i4=y*w+(tb.x1+rr); if(tb.x1+rr<w-1 && light[i4]) seed=i4; }
+    }
+    if(seed<0) return null;
+    var seen = new Uint8Array(w*h), st=[seed], escaped=false;
+    seen[seed]=1;
+    var bx0=w, by0=h, bx1=0, by1=0, count=0;
+    while(st.length){
+      var q=st.pop(), qx=q%w, qy=(q-qx)/w;
+      count++;
+      if(qx<bx0)bx0=qx; if(qy<by0)by0=qy; if(qx>bx1)bx1=qx; if(qy>by1)by1=qy;
+      if(qx<=wx0||qx>=wx1||qy<=wy0||qy>=wy1){ escaped=true; break; }
+      var nb=[q-1,q+1,q-w,q+w];
+      for(var k2=0;k2<4;k2++){
+        var nq=nb[k2];
+        if(nq<0||nq>=w*h||seen[nq]||!light[nq]) continue;
+        seen[nq]=1; st.push(nq);
+      }
+      if(count > 0.2*w*h){ escaped=true; break; }
+    }
+    if(escaped || count < 200) return null;
+    return {x:bx0, y:by0, w:bx1-bx0+1, h:by1-by0+1};
+  }
+
+  var inv=1/scale, res=[];
+  for(var t=0;t<kept.length;t++){
+    var tb=kept[t];
+    var bl=localBalloon(tb);
+    var area=(tb.x1-tb.x0+1)*(tb.y1-tb.y0+1);
+    if(bl){
+      var ba=bl.w*bl.h;
+      var contains = bl.x<=tb.x0+2 && bl.y<=tb.y0+2 && bl.x+bl.w>=tb.x1-2 && bl.y+bl.h>=tb.y1-2;
+      if(!contains || ba < area*1.05 || ba > area*7) bl=null;
+    }
+    res.push({
+      x: Math.round(tb.x0*inv), y: Math.round(tb.y0*inv),
+      w: Math.round((tb.x1-tb.x0+1)*inv), h: Math.round((tb.y1-tb.y0+1)*inv), n: tb.n,
+      balloon: bl ? {x:Math.round(bl.x*inv), y:Math.round(bl.y*inv), w:Math.round(bl.w*inv), h:Math.round(bl.h*inv)} : null
+    });
+  }
+  return res.sort(function(a,b){ return Math.abs(a.y-b.y)>40 ? a.y-b.y : b.x-a.x; });
 }
 
+/* ---------- OCR ---------- */
 function toDataUrl(src,sw,sh,sx,sy,scale){
   scale = scale||1.6;
   var cv=document.createElement('canvas');
@@ -286,7 +365,7 @@ function ocrPost(space, dataUrl, ms){
   });
 }
 function ocrCrop(img, box, pad){
-  pad = pad==null?8:pad;
+  pad = pad==null?7:pad;
   var x=Math.max(0,box.x-pad), y=Math.max(0,box.y-pad);
   var w=Math.min(img.naturalWidth-x, box.w+pad*2), h=Math.min(img.naturalHeight-y, box.h+pad*2);
   var url = toDataUrl(img,w,h,x,y);
@@ -302,10 +381,11 @@ function ocrCrop(img, box, pad){
   });
 }
 
+/* ---------- translate ---------- */
 function translateJa(text){
   var t = text.replace(/\s+/g,' ').trim();
   if(!t) return Promise.resolve({ar:'',src:''});
-  return fetch('https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=ja&tl=ar&q='+encodeURIComponent(t))
+  return fetchT('https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=ja&tl=ar&q='+encodeURIComponent(t), 15000)
     .then(function(r){ return r.ok ? r.json() : null; })
     .then(function(j){
       var ar='';
@@ -315,7 +395,7 @@ function translateJa(text){
       throw new Error('fallback');
     })
     .catch(function(){
-      return fetch('https://api.mymemory.translated.net/get?q='+encodeURIComponent(t)+'&langpair=ja|ar')
+      return fetchT('https://api.mymemory.translated.net/get?q='+encodeURIComponent(t)+'&langpair=ja|ar', 15000)
         .then(function(r){ return r.json(); })
         .then(function(j){
           var ar = j && j.responseData ? j.responseData.translatedText : '';
@@ -325,7 +405,7 @@ function translateJa(text){
     });
 }
 
-var FONT = '"Noto Naskh Arabic","Noto Sans Arabic",Tahoma,"Segoe UI",Arial,sans-serif';
+/* ---------- typesetting ---------- */
 function wrapText(ctx, text, maxW){
   var words = text.split(/\s+/).filter(Boolean), lines=[], line='';
   for(var i=0;i<words.length;i++){
@@ -337,6 +417,7 @@ function wrapText(ctx, text, maxW){
   return lines;
 }
 function roundRect(ctx,x,y,w,h,r){
+  r = Math.min(r, w/2, h/2);
   ctx.beginPath();
   ctx.moveTo(x+r,y);
   ctx.arcTo(x+w,y,x+w,y+h,r);
@@ -345,47 +426,56 @@ function roundRect(ctx,x,y,w,h,r){
   ctx.arcTo(x,y,x+w,y,r);
   ctx.closePath();
 }
+function fitText(ctx, text, maxW, maxH){
+  var start = Math.max(9, Math.min(34, Math.round(Math.min(maxH*0.6, maxW*0.34))));
+  for(var size=start; size>=9; size--){
+    ctx.font = '600 '+size+'px '+FONT;
+    var lines = wrapText(ctx, text, maxW);
+    var lh = Math.round(size*1.3);
+    if(lines.length*lh <= maxH && lines.every(function(l){ return ctx.measureText(l).width <= maxW; }))
+      return {size:size, lines:lines, lh:lh};
+  }
+  ctx.font = '600 9px '+FONT;
+  return {size:9, lines:wrapText(ctx, text, maxW), lh:12};
+}
+function itemRect(it, W, H){
+  if(it.balloon){
+    var b=it.balloon;
+    return {x:b.x+2, y:b.y+2, w:b.w-4, h:b.h-4, radius:Math.min(b.w,b.h)*0.22};
+  }
+  var pad = Math.max(4, Math.round(Math.min(it.w,it.h)*0.16));
+  var x=Math.max(0,it.x-pad), y=Math.max(0,it.y-pad);
+  var w=Math.min(W-x, it.w+pad*2), h=Math.min(H-y, it.h+pad*2);
+  return {x:x, y:y, w:w, h:h, radius:Math.min(w,h)*0.2};
+}
 function renderPage(){
-  var cv = $('#cv'), img = state.img;
+  var cv=$('#cv'), img=state.img;
   if(!cv||!img) return;
-  cv.width = img.naturalWidth; cv.height = img.naturalHeight;
-  var ctx = cv.getContext('2d');
-  ctx.direction = 'rtl';
-  ctx.drawImage(img,0,0,cv.width,cv.height);
-  var W=cv.width, H=cv.height, base=Math.max(10,Math.round(W/60));
+  cv.width=img.naturalWidth; cv.height=img.naturalHeight;
+  var ctx=cv.getContext('2d'), W=cv.width, H=cv.height;
+  ctx.direction='rtl';
+  ctx.drawImage(img,0,0,W,H);
   state.items.forEach(function(it,i){
     if(!it.ar) return;
-    var padX=Math.round(base*0.5), padY=Math.round(base*0.55);
-    var bw=it.w+padX*2, bh=it.h+padY*2;
-    var cx=it.x+it.w/2;
-    var bx=Math.max(0,Math.min(W-bw,cx-bw/2)), by=Math.max(0,it.y-padY);
-    var size=base, lines=[];
-    for(;size>=9;size--){
-      ctx.font='600 '+size+'px '+FONT;
-      lines=wrapText(ctx,it.ar,bw-padX*2);
-      if(lines.length*size*1.32 <= bh-padY) break;
-    }
-    if(size<9) size=9;
-    ctx.font='600 '+size+'px '+FONT;
-    lines=wrapText(ctx,it.ar,bw-padX*2);
-    var need = lines.length*size*1.32 + padY*1.2;
-    if(need>bh){ var grow=Math.min(need-bh, Math.min(H-(by+bh), bh*0.45)); bh+=grow; }
-    if(need>bh){ bw=Math.min(W-bx, bw*1.18); lines=wrapText(ctx,it.ar,bw-padX*2); }
+    var r=itemRect(it,W,H);
+    var padX=Math.max(4, Math.round(r.w*0.075)), padY=Math.max(4, Math.round(r.h*0.075));
+    var fit=fitText(ctx, it.ar, Math.max(20, r.w-2*padX), Math.max(12, r.h-2*padY));
     ctx.save();
-    ctx.shadowColor='rgba(0,0,0,0.35)'; ctx.shadowBlur=base*0.4;
+    ctx.shadowColor='rgba(0,0,0,0.3)'; ctx.shadowBlur=Math.max(2, r.w*0.02);
     ctx.fillStyle='#fdfdf8';
-    roundRect(ctx,bx,by,bw,bh,Math.min(bh/2,base*0.9)); ctx.fill();
+    roundRect(ctx, r.x, r.y, r.w, r.h, r.radius); ctx.fill();
     ctx.restore();
     if(state.sel===i){
-      ctx.strokeStyle='#d98c2b'; ctx.lineWidth=Math.max(2,base*0.18);
-      roundRect(ctx,bx-2,by-2,bw+4,bh+4,Math.min(bh/2,base*0.9)); ctx.stroke();
+      ctx.strokeStyle='#d98c2b'; ctx.lineWidth=Math.max(2, Math.min(W,H)*0.004);
+      roundRect(ctx, r.x+1, r.y+1, r.w-2, r.h-2, r.radius); ctx.stroke();
     }
     ctx.fillStyle='#12100d'; ctx.textAlign='center'; ctx.textBaseline='middle';
-    var lh=size*1.32, total=lines.length*lh, ty=by+bh/2-total/2+lh/2;
-    for(var l=0;l<lines.length;l++){ ctx.fillText(lines[l], bx+bw/2, ty); ty+=lh; }
+    var total=fit.lines.length*fit.lh, ty=r.y+r.h/2-total/2+fit.lh/2;
+    for(var l=0;l<fit.lines.length;l++){ ctx.fillText(fit.lines[l], r.x+r.w/2, ty); ty+=fit.lh; }
   });
 }
 
+/* ---------- list UI ---------- */
 function drawList(){
   var card=$('#listCard'), ol=$('#list');
   if(!state.items.length){ card.classList.add('hide'); return; }
@@ -402,98 +492,108 @@ function drawList(){
     head.onclick=function(){ state.sel = state.sel===i?null:i; drawList(); renderPage(); };
     var ta=document.createElement('textarea'); ta.dir='rtl'; ta.placeholder='اكتب العربي هنا';
     ta.value=it.ar||'';
-    ta.oninput=function(){ state.items[i].ar=ta.value; state.items[i].edited=true; renderPage(); };
+    ta.oninput=function(){ state.items[i].ar=ta.value; renderPage(); if(state.pages.length) saveCache(); };
     li.appendChild(head); li.appendChild(ta);
     ol.appendChild(li);
   });
   var e=$('#engine');
   if(state.engine){ e.classList.remove('hide'); e.textContent='الترجمة: '+(state.engine==='google'?'جوجل (المحرك المجاني)':'MyMemory')+' — القراءة: manga-ocr على مساحة مجانية.'; }
 }
+function saveCache(){ state.cache[state.idx] = {items: state.items, engine: state.engine}; }
 
-function setBusy(b){ state.busy=b; $('#go').disabled = b || !$('#url').value.trim(); }
+/* ---------- page navigation ---------- */
+function updateNav(){
+  var card=$('#navCard');
+  if(state.pages.length>1){
+    card.classList.remove('hide');
+    $('#pgLabel').textContent='صفحة '+(state.idx+1)+' من '+state.pages.length;
+    $('#prev').disabled = state.idx<=0;
+    $('#next').disabled = state.idx>=state.pages.length-1;
+  } else card.classList.add('hide');
+}
 
 function work(page){
   state.items=[]; state.sel=null; state.engine='';
   $('#pageCard').classList.remove('hide');
-  drawList();
-  setNote('بدوّر على الفقاعات…');
-  prog(0.05);
+  drawList(); renderPage();
+  setNote('بدوّر على الفقاعات…'); prog(0.05);
   return new Promise(function(r){ setTimeout(r,30); }).then(function(){
-    var boxes = detectBubbles(page);
+    var boxes = detectPage(page);
     if(!boxes.length){
       setNote('مفيش فقاعات اتعرّفت على الصفحة. اضغط «أضف فقاعة» وعلّم على الفقاعة بإيدك.');
-      prog(null); setBusy(false);
-      return;
+      prog(null); setBusy(false); return;
     }
-    state.items = boxes.map(function(b){ return {x:b.x,y:b.y,w:b.w,h:b.h,ja:'',ar:'',state:'wait'}; });
+    state.items = boxes.map(function(b){ return {x:b.x,y:b.y,w:b.w,h:b.h,balloon:b.balloon,ja:'',ar:'',state:'wait'}; });
     drawList(); renderPage();
     var done=0, ok=0, queue=[];
     for(var i=0;i<state.items.length;i++) queue.push(i);
     function step(){
       if(!queue.length) return Promise.resolve();
-      var idx = queue.shift();
+      var idx=queue.shift();
       state.items[idx].state='ocr'; drawList();
       setNote('بقرا الياباني… '+done+' من '+state.items.length);
       return ocrCrop(page, state.items[idx]).then(function(ja){
         state.items[idx].ja=ja;
+        if(!/[\u3040-\u30ff\u3400-\u9fff]/.test(ja)){ state.items[idx].state='skip'; return {ar:'',src:''}; }
         return translateJa(ja);
       }).then(function(tr){
         if(tr.src) state.engine=tr.src;
         state.items[idx].ar=tr.ar;
         state.items[idx].state = tr.ar?'done':'fail';
         if(tr.ar) ok++;
-      }).catch(function(){
-        state.items[idx].state='fail';
-      }).then(function(){
-        done++;
-        prog(done/state.items.length);
+      }).catch(function(){ state.items[idx].state='fail'; }).then(function(){
+        done++; prog(done/state.items.length);
         drawList(); renderPage();
         setNote('بقرا الياباني… '+done+' من '+state.items.length);
         return step();
       });
     }
-    var runners = [];
-    for(var c=0;c<2;c++) runners.push(step());
+    var runners=[]; for(var c=0;c<2;c++) runners.push(step());
     return Promise.all(runners).then(function(){
+      state.items = state.items.filter(function(it){ return it.state!=='skip'; });
       setNote(ok ? ('خلصت: '+ok+' فقاعة من '+state.items.length+' اتقرت واتترجمت. راجع النص تحت وعدّل أي فقاعة غلط.')
                  : 'مقدرتش أقرا الفقاعات. اضغط «أضف فقاعة» وعلّم على الفقاعة بإيدك.');
-      prog(null); setBusy(false);
-      drawList();
+      prog(null); setBusy(false); drawList(); saveCache();
     });
   });
 }
 
+function openPage(i){
+  if(i<0||i>=state.pages.length) return;
+  state.idx=i; updateNav(); setErr('');
+  var cached = state.cache[i];
+  setBusy(true); setNote('بجيب صفحة '+(i+1)+'…');
+  loadAnyImage(state.pages[i]).then(function(pg){
+    state.img=pg; state.sel=null;
+    $('#pageCard').classList.remove('hide');
+    if(cached){
+      state.items=cached.items; state.engine=cached.engine||'';
+      drawList(); renderPage(); setBusy(false); prog(null);
+      setNote('صفحة '+(i+1)+' من '+state.pages.length+' — مترجمة قبل كده.');
+    } else {
+      return work(pg);
+    }
+  }).catch(function(){ setErr('مقدرتش أحمّل الصفحة دي.'); setBusy(false); });
+}
+
 function start(raw){
-  var u = (raw||'').trim();
+  var u=(raw||'').trim();
   if(!u) return;
-  setErr(''); $('#pickCard').classList.add('hide');
+  setErr(''); state.cache={}; state.pages=[]; state.idx=0;
   setBusy(true); setNote('بجيب الصورة…'); prog(0.02);
   var p;
-  if(isImageUrl(u)) p = loadAnyImage(u);
-  else p = pageImages(u).then(function(imgs){
-    var usable = imgs.filter(function(x){ return !/\.(svg|gif)(\?|$)/i.test(x); }).slice(0,24);
-    if(!usable.length) throw new Error('no-images');
-    if(usable.length>1){
-      var th=$('#thumbs'); th.innerHTML='';
-      usable.forEach(function(x){
-        var b=document.createElement('button');
-        var im=document.createElement('img'); im.src=IMG(x,260); im.loading='lazy';
-        b.appendChild(im);
-        b.onclick=function(){ $('#pickCard').classList.add('hide'); setBusy(true); setNote('بجيب الصورة…');
-          loadAnyImage(x).then(function(pg){ state.img=pg; return work(pg); })
-            .catch(function(){ setErr('مقدرتش أحمّل الصفحة دي.'); setBusy(false); }); };
-        th.appendChild(b);
-      });
-      $('#pickCard').classList.remove('hide');
-      setNote('لقيت كذا صورة في الصفحة. اختار الصفحة اللي عايزها.');
-      setBusy(false); prog(null);
-      return null;
-    }
-    return loadAnyImage(usable[0]);
-  });
+  if(isImageUrl(u)){
+    p = loadAnyImage(u).then(function(pg){ state.pages=[u]; return pg; });
+  } else {
+    p = pageImages(u).then(function(list){
+      if(!list.length) throw new Error('no-images');
+      state.pages = list;
+      return loadAnyImage(list[0]);
+    });
+  }
   p.then(function(page){
     if(!page) return;
-    state.img = page;
+    state.img = page; updateNav();
     return work(page);
   }).catch(function(e){
     setBusy(false); prog(null);
@@ -503,15 +603,19 @@ function start(raw){
   });
 }
 
+/* ---------- events ---------- */
 $('#go').onclick = function(){ start($('#url').value); };
 $('#url').addEventListener('keydown', function(e){ if(e.key==='Enter') start($('#url').value); });
 $('#url').addEventListener('input', function(){ $('#go').disabled = state.busy || !$('#url').value.trim(); });
+$('#prev').onclick = function(){ openPage(state.idx-1); };
+$('#next').onclick = function(){ openPage(state.idx+1); };
 $('#file').onchange = function(e){
-  var f = e.target.files && e.target.files[0];
+  var f=e.target.files && e.target.files[0];
   if(!f) return;
-  var fr = new FileReader();
-  fr.onload = function(){
+  var fr=new FileReader();
+  fr.onload=function(){
     loadImage(String(fr.result)).then(function(pg){
+      state.pages=[]; state.cache={}; state.idx=0; updateNav();
       state.img=pg; setBusy(true); setNote('بشتغل على الصورة…');
       return work(pg);
     }).catch(function(){ setErr('الملف مش صورة مقروءة.'); setBusy(false); });
@@ -527,13 +631,14 @@ $('#save').onclick = function(){
   var cv=$('#cv'); if(!cv) return;
   cv.toBlob(function(b){
     if(!b) return;
-    var a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download='manga-ar.jpg';
+    var a=document.createElement('a'); a.href=URL.createObjectURL(b);
+    a.download='manga-ar-'+(state.idx+1)+'.jpg';
     document.body.appendChild(a); a.click();
     setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 4000);
   },'image/jpeg',0.92);
 };
 $('#add').onclick = function(){
-  state.addMode = !state.addMode;
+  state.addMode=!state.addMode;
   $('#add').classList.toggle('on', state.addMode);
   $('#addHint').classList.toggle('hide', !state.addMode);
   $('#add').textContent = state.addMode ? 'علّم على الفقاعة…' : 'أضف فقاعة';
@@ -545,14 +650,14 @@ $('#cv').onclick = function(e){
   var y=Math.round(((e.clientY-r.top)/r.height)*state.img.naturalHeight);
   var size=Math.round(state.img.naturalWidth/4.5);
   var box={x:Math.max(0,x-size/2),y:Math.max(0,y-size/2),w:size,h:Math.round(size*0.85)};
-  state.items.push({x:box.x,y:box.y,w:box.w,h:box.h,ja:'',ar:'',state:'ocr'});
+  state.items.push({x:box.x,y:box.y,w:box.w,h:box.h,balloon:null,ja:'',ar:'',state:'ocr'});
   drawList(); setNote('بقرا الفقاعة…');
   ocrCrop(state.img, box).then(function(ja){
     var it=state.items[state.items.length-1]; it.ja=ja;
     return translateJa(ja).then(function(tr){ it.ar=tr.ar; it.state=tr.ar?'done':'fail'; if(tr.src) state.engine=tr.src; });
   }).catch(function(){
     state.items[state.items.length-1].state='fail';
-  }).then(function(){ drawList(); renderPage(); setNote('تمام. عدّل النص لو محتاج.'); });
+  }).then(function(){ drawList(); renderPage(); saveCache(); setNote('تمام. عدّل النص لو محتاج.'); });
 };
 })();
 </script>
