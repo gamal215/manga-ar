@@ -754,12 +754,15 @@ function renderPage(){
     if(it.balloon && it.balloon.mask){
       paintBalloon(ctx, it.balloon);
     } else {
+      // no balloon shape found: cover the whole text block, not just the tight box,
+      // so no Japanese glyph edges are left peeking around the Arabic
+      var px=Math.max(3, r.w*0.05), py=Math.max(6, r.h*0.40);
+      var gx=Math.max(0, r.x-px), gy=Math.max(0, r.y-py);
+      var gw=Math.min(W-gx, r.w+px*2), gh=Math.min(H-gy, r.h+py*2);
       ctx.save();
-      ctx.shadowColor='rgba(0,0,0,0.25)'; ctx.shadowBlur=Math.max(2, r.w*0.015);
+      ctx.shadowColor='rgba(0,0,0,0.18)'; ctx.shadowBlur=Math.max(2, r.w*0.012);
       ctx.fillStyle='#fdfdf8';
-      ctx.beginPath();
-      ctx.ellipse(r.x+r.w/2, r.y+r.h/2, r.w/2, r.h/2, 0, 0, Math.PI*2);
-      ctx.fill();
+      roundRect(ctx, gx, gy, gw, gh, Math.min(14, gh*0.3)); ctx.fill();
       ctx.restore();
     }
     if(state.sel===i){
