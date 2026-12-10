@@ -149,10 +149,7 @@ function pageImages(pageUrl){
       return list.map(function(f){ return s.baseUrl+'/'+kind+'/'+s.chapter.hash+'/'+f; });
     });
   }
-  return fetchT(PROXY(pageUrl), 30000).then(function(r){
-    if(!r.ok) throw new Error('proxy-'+r.status);
-    return r.text();
-  }).then(function(html){
+  function fromHtml(html){
     var doc = new DOMParser().parseFromString(html,'text/html');
     var out=[], seen={};
     Array.prototype.forEach.call(doc.querySelectorAll('img'), function(img){
@@ -163,8 +160,34 @@ function pageImages(pageUrl){
         if(seen[abs]) return; seen[abs]=1; out.push(abs);
       });
     });
-    return out.slice(0,60).filter(function(x){ return !/\.(svg|gif)(\?|$)/i.test(x); });
-  });
+    return out.filter(function(x){ return !/\.(svg|gif)(\?|$)/i.test(x); });
+  }
+  function fromMarkdown(txt){
+    var out=[], seen={}, m;
+    function add(u){
+      if(!u || seen[u]) return;
+      if(/\.(svg|gif)(\?|$)/i.test(u)) return;
+      seen[u]=1; out.push(u);
+    }
+    var re1=/!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/g;
+    while((m=re1.exec(txt))) add(m[1]);
+    var re2=/https?:\/\/[^\s)"'<>]+\.(?:jpe?g|png|webp)(?:\?[^\s)"'<>]*)?/gi;
+    while((m=re2.exec(txt))) add(m[0]);
+    return out;
+  }
+  return fetchT(PROXY(pageUrl), 30000)
+    .then(function(r){ if(!r.ok) throw new Error('proxy-'+r.status); return r.text(); })
+    .then(function(html){
+      var list = fromHtml(html);
+      if(list.length) return list;
+      throw new Error('empty');
+    })
+    .catch(function(){
+      return fetchT('https://r.jina.ai/'+pageUrl, 45000)
+        .then(function(r){ if(!r.ok) throw new Error('proxy-'+r.status); return r.text(); })
+        .then(fromMarkdown);
+    })
+    .then(function(list){ return list.slice(0,60); });
 }
 
 /* ---------- detection: text blocks + the balloon around them ---------- */
