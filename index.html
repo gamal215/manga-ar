@@ -136,9 +136,14 @@ function loadViaBlob(u){
 var inflightImg={};
 function loadAnyImage(u){
   if(inflightImg[u]) return inflightImg[u];
-  var tries=[ loadImage(u,true), loadImage(IMG(u,1400),true), loadImage('https://cors.eu.org/'+u,true), loadViaBlob(u) ];
-  var cap = new Promise(function(_,rej){ setTimeout(function(){ rej(new Error('img-timeout')); }, 15000); });
-  var p = (Promise.any ? Promise.any(tries.concat([cap])) : tries[0].catch(function(){ return tries[1]; }).catch(function(){ return tries[2]; }).catch(function(){ return tries[3]; }))
+  // original file first (full resolution = better reading), proxies only as a fallback
+  var p = loadImage(u,true)
+    .catch(function(){
+      var tries=[ loadImage(IMG(u,1400),true), loadImage('https://cors.eu.org/'+u,true), loadViaBlob(u) ];
+      var cap = new Promise(function(_,rej){ setTimeout(function(){ rej(new Error('img-timeout')); }, 15000); });
+      return (Promise.any ? Promise.any(tries.concat([cap]))
+                          : tries[0].catch(function(){ return tries[1]; }).catch(function(){ return tries[2]; }));
+    })
     .then(function(im){ delete inflightImg[u]; return im; },
           function(){ delete inflightImg[u]; throw new Error('img-fail'); });
   inflightImg[u]=p;
@@ -422,12 +427,18 @@ function detectPage(img, maxW){
 }
 
 /* ---------- OCR ---------- */
-function toDataUrl(src,sw,sh,sx,sy,scale){
+function toDataUrl(src,sw,sh,sx,sy,scale,rot){
   scale = scale||1.6;
+  var w=Math.max(8,Math.round(sw*scale)), h=Math.max(8,Math.round(sh*scale));
   var cv=document.createElement('canvas');
-  cv.width=Math.max(8,Math.round(sw*scale)); cv.height=Math.max(8,Math.round(sh*scale));
+  cv.width = (rot%180===90) ? h : w;
+  cv.height = (rot%180===90) ? w : h;
   var cx=cv.getContext('2d'); cx.imageSmoothingQuality='high';
-  cx.drawImage(src,sx,sy,sw,sh,0,0,cv.width,cv.height);
+  cx.save();
+  cx.translate(cv.width/2, cv.height/2);
+  cx.rotate((rot||0)*Math.PI/180);
+  cx.drawImage(src,sx,sy,sw,sh,-w/2,-h/2,w,h);
+  cx.restore();
   return cv.toDataURL('image/jpeg',0.9);
 }
 function ocrPost(space, dataUrl, ms){
@@ -441,11 +452,11 @@ function ocrPost(space, dataUrl, ms){
       .catch(function(e){ clearTimeout(t); rej(e); });
   });
 }
-function ocrCrop(img, box, pad, scale){
+function ocrCrop(img, box, pad, scale, rot){
   pad = pad==null?7:pad;
   var x=Math.max(0,box.x-pad), y=Math.max(0,box.y-pad);
   var w=Math.min(img.naturalWidth-x, box.w+pad*2), h=Math.min(img.naturalHeight-y, box.h+pad*2);
-  var url = toDataUrl(img,w,h,x,y, scale||1.6);
+  var url = toDataUrl(img,w,h,x,y, scale||1.6, rot||0);
   var chain = Promise.reject(new Error('start'));
   SPACES.forEach(function(sp){
     chain = chain.catch(function(){
@@ -494,13 +505,15 @@ function ocrSmart(img, it){
   var tries = [
     {box:it, pad:7, scale:1.5},
     {box:it, pad:7, scale:2.6},
-    {box:(it.balloon||it), pad:3, scale:1.9}
+    {box:(it.balloon||it), pad:3, scale:1.9},
+    {box:it, pad:6, scale:2.6, rot:270},
+    {box:it, pad:6, scale:2.6, rot:90}
   ];
   var best='';
   function next(k){
     if(k>=tries.length) return Promise.resolve(best);
     var t=tries[k];
-    return ocrCrop(img, t.box, t.pad, t.scale).then(function(txt){
+    return ocrCrop(img, t.box, t.pad, t.scale, t.rot).then(function(txt){
       var clean=(txt||'').trim();
       if(/[\u3040-\u30ff\u3400-\u9fff]/.test(clean)){
         if(clean.length > best.length) best=clean;
