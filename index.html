@@ -655,9 +655,21 @@ function paintBalloon(ctx, b){
   if(!mw||!mh||!mask) return;
   var sc=document.createElement('canvas'); sc.width=mw; sc.height=mh;
   var sx=sc.getContext('2d');
+  var grown=new Uint8Array(mw*mh);
+  for(var gy=0;gy<mh;gy++){
+    for(var gx=0;gx<mw;gx++){
+      var gi=gy*mw+gx;
+      if(!mask[gi]) continue;
+      grown[gi]=1;
+      if(gx>0) grown[gi-1]=1;
+      if(gx<mw-1) grown[gi+1]=1;
+      if(gy>0) grown[gi-mw]=1;
+      if(gy<mh-1) grown[gi+mw]=1;
+    }
+  }
   var imd=sx.createImageData(mw,mh);
   for(var i=0,p=0;i<mw*mh;i++,p+=4){
-    if(mask[i]){ imd.data[p]=253; imd.data[p+1]=253; imd.data[p+2]=248; imd.data[p+3]=255; }
+    if(grown[i]){ imd.data[p]=253; imd.data[p+1]=253; imd.data[p+2]=248; imd.data[p+3]=255; }
   }
   sx.putImageData(imd,0,0);
   ctx.save();
@@ -725,6 +737,41 @@ function drawList(){
 }
 function saveCache(){ state.cache[state.idx] = {items: state.items, engine: state.engine}; }
 
+/* ---------- finished pages kept on the device ---------- */
+var PAGE_CACHE='manga-ar-pages-v1';
+function pageKey(u, i){ return location.origin+'/__manga/'+encodeURIComponent(u||'one')+'/'+i; }
+function pageSave(u, i, img, items, engine){
+  if(!window.caches || !img) return Promise.resolve();
+  var key=pageKey(u,i);
+  return caches.open(PAGE_CACHE).then(function(c){
+    var cv=document.createElement('canvas'); cv.width=img.naturalWidth; cv.height=img.naturalHeight;
+    try{ cv.getContext('2d').drawImage(img,0,0); }catch(e){ return; }
+    var slim=items.map(function(it){ return {x:it.x,y:it.y,w:it.w,h:it.h,ja:it.ja,ar:it.ar,state:it.state,balloon:null}; });
+    c.put(key+'.json', new Response(JSON.stringify({items:slim, engine:engine||''}), {headers:{'content-type':'application/json'}}));
+    return new Promise(function(res){
+      cv.toBlob(function(b){
+        if(!b) return res();
+        c.put(key+'.jpg', new Response(b, {headers:{'content-type':'image/jpeg'}})).then(res, res);
+      },'image/jpeg',0.85);
+    });
+  }).catch(function(){});
+}
+function pageLoad(u, i){
+  if(!window.caches) return Promise.resolve(null);
+  var key=pageKey(u,i);
+  return caches.open(PAGE_CACHE).then(function(c){
+    return Promise.all([c.match(key+'.jpg'), c.match(key+'.json')]).then(function(r){
+      if(!r[0] || !r[1]) return null;
+      return Promise.all([r[0].blob(), r[1].json()]).then(function(v){
+        var url=URL.createObjectURL(v[0]);
+        return loadImage(url,false).then(function(im){
+          return {img:im, items:v[1].items||[], engine:v[1].engine||''};
+        });
+      });
+    });
+  }).catch(function(){ return null; });
+}
+
 /* ---------- whole chapter in the background ---------- */
 function translateChapter(){
   if(state.batch || !state.pages.length) return;
@@ -736,14 +783,21 @@ function translateChapter(){
     if(state.cache[k]){ ok++; prog(i/total); return tick(); }
     setNote('بترجم الشابتر… صفحة '+(k+1)+' من '+total);
     prog(i/total);
-    return loadAnyImage(state.pages[k]).then(function(pg){
+    return pageLoad(state.curUrl, k).then(function(saved){
+      if(saved){
+        state.cache[k]={items:saved.items, engine:saved.engine};
+        ok++; return tick();
+      }
+      return loadAnyImage(state.pages[k]).then(function(pg){
       var boxes=detectPage(pg);
       if(!boxes.length){ state.cache[k]={items:[],engine:state.engine}; ok++; return tick(); }
       var items=boxes.map(function(b){ return {x:b.x,y:b.y,w:b.w,h:b.h,balloon:b.balloon,ja:'',ar:'',state:'wait'}; });
       return runItems(pg, items, {}).then(function(res){
         state.cache[k]={items:res.items, engine:state.engine};
+        pageSave(state.curUrl, k, pg, res.items, state.engine);
         if(res.ok) ok++;
         return tick();
+      });
       });
     }).catch(function(){ fail.push(k+1); return tick(); });
   }
@@ -834,7 +888,9 @@ function work(page, preBoxes){
       var word = ok===1 ? 'فقاعة واحدة' : ok===2 ? 'فقاعتين' : (ok>=3 && ok<=10 ? ok+' فقاعات' : ok+' فقاعة');
       setNote(ok ? ('خلصت: '+word+' من '+total+' اتقرت واتترجمت.'+(missed? ' فقاعة واحدة معرفتش أقراها، اكتبها بإيدك من «عدّل النص».':'')+' راجع النص تحت وعدّل أي فقاعة غلط.')
                  : 'مقدرتش أقرا الفقاعات. اضغط «أضف فقاعة» وعلّم على الفقاعة بإيدك.');
-      prog(null); setBusy(false); drawList(); saveCache(); prefetchNext();
+      prog(null); setBusy(false); drawList(); saveCache();
+      pageSave(state.curUrl, state.idx, page, state.items, state.engine);
+      prefetchNext();
     });
   });
 }
@@ -855,7 +911,18 @@ function openPage(i){
   var cached = state.cache[i];
   var ready = (state.pre && state.pre.i===i) ? state.pre : null;
   setBusy(true); setNote('بجيب صفحة '+(i+1)+'…');
-  (ready ? Promise.resolve(ready.img) : loadAnyImage(state.pages[i])).then(function(pg){
+  var first = (cached || ready) ? Promise.resolve(null) : pageLoad(state.curUrl, i);
+  first.then(function(saved){
+    if(saved){
+      state.img=saved.img; state.items=saved.items; state.engine=saved.engine;
+      state.cache[i]={items:saved.items, engine:saved.engine};
+      state.sel=null; $('#pageCard').classList.remove('hide');
+      drawList(); renderPage(); setBusy(false); prog(null);
+      setNote('صفحة '+(i+1)+' من '+state.pages.length+' — محفوظة على الجهاز.');
+      prefetchNext();
+      return null;
+    }
+    return (ready ? Promise.resolve(ready.img) : loadAnyImage(state.pages[i])).then(function(pg){
     state.img=pg; state.sel=null;
     $('#pageCard').classList.remove('hide');
     prefetchNext();
@@ -867,14 +934,15 @@ function openPage(i){
       var pre = ready ? ready.boxes : null;
       state.pre=null;
       return work(pg, pre);
-    }
+      }
+    });
   }).catch(function(){ setErr('مقدرتش أحمّل الصفحة دي من الموقع. افتح الصورة لوحدها والصق رابطها هنا.'); setBusy(false); });
 }
 
 function start(raw){
   var u=(raw||'').trim();
   if(!u) return;
-  setErr(''); state.cache={}; state.pages=[]; state.idx=0;
+  setErr(''); state.cache={}; state.pages=[]; state.idx=0; state.curUrl=u;
   setBusy(true); setNote('بجيب الصورة…'); prog(0.02);
   var p;
   if(isImageUrl(u)){
