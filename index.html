@@ -246,13 +246,16 @@ function erode(mask, w, h, passes){
   return cur;
 }
 
-function detectPage(img, maxW){
+function detectPage(img, maxW, sx, sy, sw, sh){
   maxW = maxW || 1000;
-  var scale = Math.min(1, maxW/img.naturalWidth);
-  var w = Math.round(img.naturalWidth*scale), h = Math.round(img.naturalHeight*scale);
+  sx = sx||0; sy = sy||0;
+  sw = sw || (img.naturalWidth - sx);
+  sh = sh || (img.naturalHeight - sy);
+  var scale = Math.min(1, maxW/sw);
+  var w = Math.round(sw*scale), h = Math.round(sh*scale);
   var cv = document.createElement('canvas'); cv.width=w; cv.height=h;
   var cx = cv.getContext('2d',{willReadFrequently:true});
-  cx.drawImage(img,0,0,w,h);
+  cx.drawImage(img, sx, sy, sw, sh, 0,0,w,h);
   var d = cx.getImageData(0,0,w,h).data, n=w*h, i, p;
   var lum = new Uint8Array(n);
   for(i=0,p=0;i<n;i++,p+=4) lum[i] = Math.round(d[p]*0.299 + d[p+1]*0.587 + d[p+2]*0.114);
@@ -417,13 +420,54 @@ function detectPage(img, maxW){
       if(!contains || ba < area*1.05 || ba > area*7) bl=null;
     }
     res.push({
-      x: Math.round(tb.x0*inv), y: Math.round(tb.y0*inv),
+      x: Math.round(tb.x0*inv)+sx, y: Math.round(tb.y0*inv)+sy,
       w: Math.round((tb.x1-tb.x0+1)*inv), h: Math.round((tb.y1-tb.y0+1)*inv), n: tb.n,
-      balloon: bl ? {x:Math.round(bl.x*inv), y:Math.round(bl.y*inv), w:Math.round(bl.w*inv), h:Math.round(bl.h*inv),
+      balloon: bl ? {x:Math.round(bl.x*inv)+sx, y:Math.round(bl.y*inv)+sy, w:Math.round(bl.w*inv), h:Math.round(bl.h*inv),
                      mask: bl.mask, mw: bl.w, mh: bl.h} : null
     });
   }
   return res.sort(function(a,b){ return Math.abs(a.y-b.y)>40 ? a.y-b.y : b.x-a.x; });
+}
+
+function gutterX(img){
+  var W=img.naturalWidth, H=img.naturalHeight, mid=Math.round(W/2), best=mid, bestLum=1e9;
+  var cv=document.createElement('canvas'); cv.width=W; cv.height=1;
+  var cx=cv.getContext('2d',{willReadFrequently:true});
+  try{ cx.drawImage(img,0,0); }catch(e){ return mid; }
+  for(var x=Math.max(2,Math.round(W*0.42)); x<Math.min(W-2,Math.round(W*0.58)); x+=2){
+    var d=cx.getImageData(x,0,1,H).data, sum=0;
+    for(var i=0,p=0;i<d.length;i+=4,p+=4) sum += d[p]*0.299+d[p+1]*0.587+d[p+2]*0.114;
+    var avg=sum/H;
+    if(avg<bestLum){ bestLum=avg; best=x; }
+  }
+  return best;
+}
+function dropNested(boxes){
+  var out=[];
+  for(var i=0;i<boxes.length;i++){
+    var a=boxes[i], aa=a.w*a.h, keep=true;
+    for(var j=0;j<boxes.length;j++){
+      if(i===j) continue;
+      var b=boxes[j], ba=b.w*b.h;
+      if(ba<=aa*1.15) continue;
+      var ox=Math.max(0, Math.min(a.x+a.w, b.x+b.w)-Math.max(a.x,b.x));
+      var oy=Math.max(0, Math.min(a.y+a.h, b.y+b.h)-Math.max(a.y,b.y));
+      if(ox*oy > 0.6*aa){ keep=false; break; }   // a fragment sitting inside a real bubble
+    }
+    if(keep) out.push(a);
+  }
+  return out;
+}
+function detectAll(img){
+  var W=img.naturalWidth, H=img.naturalHeight;
+  if(W > H*1.25){                       // two-page spread: read each page separately
+    var cut = gutterX(img);
+    var left = detectPage(img, 1000, 0, 0, cut, H);
+    var right = detectPage(img, 1000, cut, 0, W-cut, H);
+    var all = dropNested(left.concat(right));
+    return all.sort(function(a,b){ return Math.abs(a.y-b.y)>40 ? a.y-b.y : b.x-a.x; });
+  }
+  return dropNested(detectPage(img));
 }
 
 /* ---------- OCR ---------- */
@@ -505,10 +549,14 @@ function ocrSmart(img, it){
   var tries = [
     {box:it, pad:7, scale:1.5},
     {box:it, pad:7, scale:2.6},
-    {box:(it.balloon||it), pad:3, scale:1.9},
-    {box:it, pad:6, scale:2.6, rot:270},
-    {box:it, pad:6, scale:2.6, rot:90}
+    {box:(it.balloon||it), pad:3, scale:1.9}
   ];
+  // sideways text only: a tall bubble, or one we already know is a balloon. Otherwise a rotated
+  // read on a patch of artwork comes back as a confident wrong sentence.
+  if(it.balloon || it.h > it.w*1.25){
+    tries.push({box:it, pad:6, scale:2.6, rot:270});
+    tries.push({box:it, pad:6, scale:2.6, rot:90});
+  }
   var best='';
   function next(k){
     if(k>=tries.length) return Promise.resolve(best);
@@ -802,7 +850,7 @@ function translateChapter(){
         ok++; return tick();
       }
       return loadAnyImage(state.pages[k]).then(function(pg){
-      var boxes=detectPage(pg);
+      var boxes=detectAll(pg);
       if(!boxes.length){ state.cache[k]={items:[],engine:state.engine}; ok++; return tick(); }
       var items=boxes.map(function(b){ return {x:b.x,y:b.y,w:b.w,h:b.h,balloon:b.balloon,ja:'',ar:'',state:'wait'}; });
       return runItems(pg, items, {}).then(function(res){
@@ -881,7 +929,7 @@ function work(page, preBoxes){
   drawList(); renderPage();
   setNote('بدوّر على الفقاعات…'); prog(0.05);
   return new Promise(function(r){ setTimeout(r,30); }).then(function(){
-    var boxes = preBoxes || detectPage(page);
+    var boxes = preBoxes || detectAll(page);
     if(!boxes.length){
       setNote('مفيش فقاعات اتعرّفت على الصفحة. اضغط «أضف فقاعة» وعلّم على الفقاعة بإيدك.');
       prog(null); setBusy(false); return;
@@ -914,7 +962,7 @@ function prefetchNext(){
   if(state.cache[j]) return;
   if(state.pre && state.pre.i===j) return;
   loadAnyImage(state.pages[j]).then(function(pg){
-    state.pre={i:j, img:pg, boxes:detectPage(pg)};
+    state.pre={i:j, img:pg, boxes:detectAll(pg)};
   }).catch(function(){});
 }
 
