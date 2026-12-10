@@ -902,6 +902,8 @@ function runItems(page, items, hooks){
         return {ar:'',src:''};
       }
       if(!/[\u3040-\u30ff\u3400-\u9fff]/.test(ja)){ items[idx].state='skip'; return {ar:'',src:''}; }
+      // kanji-only short reads are almost always a misread: flag, don't invent Arabic
+      if(!/[\u3040-\u30ff]/.test(ja) && ja.replace(/[^\u3400-\u9fff]/g,'').length <= 10 && ja.length <= 12){ items[idx].state='fail'; return {ar:'',src:''}; }
       return translateJa(ja);
     }).then(function(tr){
       if(tr.src && hooks.engine) hooks.engine(tr.src);
@@ -927,7 +929,7 @@ function runItems(page, items, hooks){
       if(it.w*it.h < pageArea*0.0025 && (it.ja||'').length < 6 && !it.balloon) return false;  // a speck, not a bubble
       return true;
     });
-    return {items:kept, ok:ok, total:items.length};
+    return {items:kept, ok:kept.filter(function(it){return it.state==='done';}).length, total:kept.length};
   });
 }
 
@@ -955,7 +957,8 @@ function work(page, preBoxes){
       var ok = res.ok, total = res.total;
       var missed = state.items.filter(function(it){ return it.state==='fail'; }).length;
       var word = ok===1 ? 'فقاعة واحدة' : ok===2 ? 'فقاعتين' : (ok>=3 && ok<=10 ? ok+' فقاعات' : ok+' فقاعة');
-      setNote(ok ? ('خلصت: '+word+' من '+total+' اتقرت واتترجمت.'+(missed? ' فقاعة واحدة معرفتش أقراها، اكتبها بإيدك من «عدّل النص».':'')+' راجع النص تحت وعدّل أي فقاعة غلط.')
+      var missTxt = missed===1 ? ' فقاعة واحدة معرفتش أقراها' : (missed>1 ? ' '+missed+' فقاعات معرفتش أقراها' : '');
+      setNote(ok ? ('خلصت: '+word+' من '+total+' اتقرت واتترجمت.'+(missed? missTxt+', اكتبها بإيدك من «عدّل النص».':'')+' راجع النص تحت وعدّل أي فقاعة غلط.')
                  : 'مقدرتش أقرا الفقاعات. اضغط «أضف فقاعة» وعلّم على الفقاعة بإيدك.');
       prog(null); setBusy(false); drawList(); saveCache();
       pageSave(state.curUrl, state.idx, page, state.items, state.engine);
