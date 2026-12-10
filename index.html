@@ -345,7 +345,30 @@ function detectPage(img, maxW){
       if(count > 0.2*w*h){ escaped=true; break; }
     }
     if(escaped || count < 200) return null;
-    return {x:bx0, y:by0, w:bx1-bx0+1, h:by1-by0+1};
+    var bw2=bx1-bx0+1, bh2=by1-by0+1;
+    var hole = new Uint8Array(bw2*bh2), st2=[], xx, yy, i5;
+    for(yy=0;yy<bh2;yy++){
+      for(xx=0;xx<bw2;xx++){
+        i5=(by0+yy)*w+(bx0+xx);
+        hole[yy*bw2+xx] = seen[i5] ? 1 : 0;
+      }
+    }
+    var outside = new Uint8Array(bw2*bh2);
+    for(xx=0;xx<bw2;xx++){ st2.push(xx); st2.push((bh2-1)*bw2+xx); }
+    for(yy=0;yy<bh2;yy++){ st2.push(yy*bw2); st2.push(yy*bw2+bw2-1); }
+    while(st2.length){
+      var q2=st2.pop();
+      if(q2<0||q2>=bw2*bh2||outside[q2]||hole[q2]) continue;
+      outside[q2]=1;
+      var qx2=q2%bw2;
+      if(qx2>0) st2.push(q2-1);
+      if(qx2<bw2-1) st2.push(q2+1);
+      if(q2-bw2>=0) st2.push(q2-bw2);
+      if(q2+bw2<bw2*bh2) st2.push(q2+bw2);
+    }
+    var mask = new Uint8Array(bw2*bh2);
+    for(i5=0;i5<bw2*bh2;i5++) mask[i5] = (hole[i5] || !outside[i5]) ? 1 : 0;
+    return {x:bx0, y:by0, w:bw2, h:bh2, mask:mask};
   }
 
   var inv=1/scale, res=[];
@@ -361,7 +384,8 @@ function detectPage(img, maxW){
     res.push({
       x: Math.round(tb.x0*inv), y: Math.round(tb.y0*inv),
       w: Math.round((tb.x1-tb.x0+1)*inv), h: Math.round((tb.y1-tb.y0+1)*inv), n: tb.n,
-      balloon: bl ? {x:Math.round(bl.x*inv), y:Math.round(bl.y*inv), w:Math.round(bl.w*inv), h:Math.round(bl.h*inv)} : null
+      balloon: bl ? {x:Math.round(bl.x*inv), y:Math.round(bl.y*inv), w:Math.round(bl.w*inv), h:Math.round(bl.h*inv),
+                     mask: bl.mask, mw: bl.w, mh: bl.h} : null
     });
   }
   return res.sort(function(a,b){ return Math.abs(a.y-b.y)>40 ? a.y-b.y : b.x-a.x; });
@@ -387,11 +411,11 @@ function ocrPost(space, dataUrl, ms){
       .catch(function(e){ clearTimeout(t); rej(e); });
   });
 }
-function ocrCrop(img, box, pad){
+function ocrCrop(img, box, pad, scale){
   pad = pad==null?7:pad;
   var x=Math.max(0,box.x-pad), y=Math.max(0,box.y-pad);
   var w=Math.min(img.naturalWidth-x, box.w+pad*2), h=Math.min(img.naturalHeight-y, box.h+pad*2);
-  var url = toDataUrl(img,w,h,x,y);
+  var url = toDataUrl(img,w,h,x,y, scale||1.6);
   var chain = Promise.reject(new Error('start'));
   SPACES.forEach(function(sp){
     chain = chain.catch(function(){
@@ -404,9 +428,37 @@ function ocrCrop(img, box, pad){
   });
 }
 
+function ocrSmart(img, it){
+  var tries = [
+    {box:it, pad:7, scale:1.5},
+    {box:it, pad:7, scale:2.6},
+    {box:(it.balloon||it), pad:3, scale:1.9}
+  ];
+  var best='';
+  function next(k){
+    if(k>=tries.length) return Promise.resolve(best);
+    var t=tries[k];
+    return ocrCrop(img, t.box, t.pad, t.scale).then(function(txt){
+      var clean=(txt||'').trim();
+      if(/[\u3040-\u30ff\u3400-\u9fff]/.test(clean)){
+        if(clean.length > best.length) best=clean;
+        if(best.length>=2) return best;
+      }
+      return next(k+1);
+    }).catch(function(){ return next(k+1); });
+  }
+  return next(0).then(function(txt){
+    if(!txt) throw new Error('empty');
+    return txt;
+  });
+}
+
 /* ---------- translate ---------- */
 function translateJa(text){
-  var t = text.replace(/\s+/g,' ').trim();
+  var t = text.replace(/\s+/g,' ')
+              .replace(/[ー〜~]{2,}/g,'ー')
+              .replace(/^[・、。\s]+|[・、\s]+$/g,'')
+              .trim();
   if(!t) return Promise.resolve({ar:'',src:''});
   return fetchT('https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=ja&tl=ar&q='+encodeURIComponent(t), 15000)
     .then(function(r){ return r.ok ? r.json() : null; })
@@ -426,6 +478,17 @@ function translateJa(text){
         })
         .catch(function(){ return {ar:'',src:'none'}; });
     });
+}
+
+function polishAr(ar, ja){
+  var t=(ar||'').replace(/\s+/g,' ').trim();
+  t=t.replace(/^[-–—\s]+/,'');
+  t=t.replace(/\s+([،؛؟!])/g,'$1');
+  t=t.replace(/\.\.\./g,'…');
+  t=t.replace(/\s*\.\s*$/,'.');
+  if(/[？?]$/.test(ja||'')) t=t.replace(/[.。]$/,'')+'؟';
+  else if(/[！!]$/.test(ja||'')) t=t.replace(/[.。]$/,'')+'!';
+  return t;
 }
 
 /* ---------- typesetting ---------- */
@@ -471,6 +534,22 @@ function itemRect(it, W, H){
   var w=Math.min(W-x, it.w+pad*2), h=Math.min(H-y, it.h+pad*2);
   return {x:x, y:y, w:w, h:h, radius:Math.min(w,h)*0.2};
 }
+function paintBalloon(ctx, b){
+  var mw=b.mw, mh=b.mh, mask=b.mask;
+  if(!mw||!mh||!mask) return;
+  var sc=document.createElement('canvas'); sc.width=mw; sc.height=mh;
+  var sx=sc.getContext('2d');
+  var imd=sx.createImageData(mw,mh);
+  for(var i=0,p=0;i<mw*mh;i++,p+=4){
+    if(mask[i]){ imd.data[p]=253; imd.data[p+1]=253; imd.data[p+2]=248; imd.data[p+3]=255; }
+  }
+  sx.putImageData(imd,0,0);
+  ctx.save();
+  ctx.imageSmoothingEnabled=true;
+  ctx.drawImage(sc, b.x, b.y, b.w, b.h);
+  ctx.restore();
+}
+
 function renderPage(){
   var cv=$('#cv'), img=state.img;
   if(!cv||!img) return;
@@ -483,11 +562,15 @@ function renderPage(){
     var r=itemRect(it,W,H);
     var padX=Math.max(4, Math.round(r.w*0.075)), padY=Math.max(4, Math.round(r.h*0.075));
     var fit=fitText(ctx, it.ar, Math.max(20, r.w-2*padX), Math.max(12, r.h-2*padY));
-    ctx.save();
-    ctx.shadowColor='rgba(0,0,0,0.3)'; ctx.shadowBlur=Math.max(2, r.w*0.02);
-    ctx.fillStyle='#fdfdf8';
-    roundRect(ctx, r.x, r.y, r.w, r.h, r.radius); ctx.fill();
-    ctx.restore();
+    if(it.balloon && it.balloon.mask){
+      paintBalloon(ctx, it.balloon);
+    } else {
+      ctx.save();
+      ctx.shadowColor='rgba(0,0,0,0.3)'; ctx.shadowBlur=Math.max(2, r.w*0.02);
+      ctx.fillStyle='#fdfdf8';
+      roundRect(ctx, r.x, r.y, r.w, r.h, r.radius); ctx.fill();
+      ctx.restore();
+    }
     if(state.sel===i){
       ctx.strokeStyle='#d98c2b'; ctx.lineWidth=Math.max(2, Math.min(W,H)*0.004);
       roundRect(ctx, r.x+1, r.y+1, r.w-2, r.h-2, r.radius); ctx.stroke();
@@ -535,13 +618,13 @@ function updateNav(){
   } else card.classList.add('hide');
 }
 
-function work(page){
+function work(page, preBoxes){
   state.items=[]; state.sel=null; state.engine='';
   $('#pageCard').classList.remove('hide');
   drawList(); renderPage();
   setNote('بدوّر على الفقاعات…'); prog(0.05);
   return new Promise(function(r){ setTimeout(r,30); }).then(function(){
-    var boxes = detectPage(page);
+    var boxes = preBoxes || detectPage(page);
     if(!boxes.length){
       setNote('مفيش فقاعات اتعرّفت على الصفحة. اضغط «أضف فقاعة» وعلّم على الفقاعة بإيدك.');
       prog(null); setBusy(false); return;
@@ -555,13 +638,13 @@ function work(page){
       var idx=queue.shift();
       state.items[idx].state='ocr'; drawList();
       setNote('بقرا الياباني… '+done+' من '+state.items.length);
-      return ocrCrop(page, state.items[idx]).then(function(ja){
+      return ocrSmart(page, state.items[idx]).then(function(ja){
         state.items[idx].ja=ja;
         if(!/[\u3040-\u30ff\u3400-\u9fff]/.test(ja)){ state.items[idx].state='skip'; return {ar:'',src:''}; }
         return translateJa(ja);
       }).then(function(tr){
         if(tr.src) state.engine=tr.src;
-        state.items[idx].ar=tr.ar;
+        state.items[idx].ar=polishAr(tr.ar, state.items[idx].ja);
         state.items[idx].state = tr.ar?'done':'fail';
         if(tr.ar) ok++;
       }).catch(function(){ state.items[idx].state='fail'; }).then(function(){
@@ -571,22 +654,33 @@ function work(page){
         return step();
       });
     }
-    var runners=[]; for(var c=0;c<2;c++) runners.push(step());
+    var runners=[]; for(var c=0;c<3;c++) runners.push(step());
     return Promise.all(runners).then(function(){
       state.items = state.items.filter(function(it){ return it.state!=='skip'; });
       setNote(ok ? ('خلصت: '+ok+' فقاعة من '+state.items.length+' اتقرت واتترجمت. راجع النص تحت وعدّل أي فقاعة غلط.')
                  : 'مقدرتش أقرا الفقاعات. اضغط «أضف فقاعة» وعلّم على الفقاعة بإيدك.');
-      prog(null); setBusy(false); drawList(); saveCache();
+      prog(null); setBusy(false); drawList(); saveCache(); prefetchNext();
     });
   });
+}
+
+function prefetchNext(){
+  var j=state.idx+1;
+  if(j>=state.pages.length) return;
+  if(state.cache[j]) return;
+  if(state.pre && state.pre.i===j) return;
+  loadAnyImage(state.pages[j]).then(function(pg){
+    state.pre={i:j, img:pg, boxes:detectPage(pg)};
+  }).catch(function(){});
 }
 
 function openPage(i){
   if(i<0||i>=state.pages.length) return;
   state.idx=i; updateNav(); setErr('');
   var cached = state.cache[i];
+  var ready = (state.pre && state.pre.i===i) ? state.pre : null;
   setBusy(true); setNote('بجيب صفحة '+(i+1)+'…');
-  loadAnyImage(state.pages[i]).then(function(pg){
+  (ready ? Promise.resolve(ready.img) : loadAnyImage(state.pages[i])).then(function(pg){
     state.img=pg; state.sel=null;
     $('#pageCard').classList.remove('hide');
     if(cached){
@@ -594,7 +688,9 @@ function openPage(i){
       drawList(); renderPage(); setBusy(false); prog(null);
       setNote('صفحة '+(i+1)+' من '+state.pages.length+' — مترجمة قبل كده.');
     } else {
-      return work(pg);
+      var pre = ready ? ready.boxes : null;
+      state.pre=null;
+      return work(pg, pre);
     }
   }).catch(function(){ setErr('مقدرتش أحمّل الصفحة دي.'); setBusy(false); });
 }
@@ -627,6 +723,7 @@ function start(raw){
 }
 
 /* ---------- events ---------- */
+try{ fetchT(SPACES[0]+'/config', 20000).catch(function(){}); }catch(e){}
 $('#go').onclick = function(){ start($('#url').value); };
 $('#url').addEventListener('keydown', function(e){ if(e.key==='Enter') start($('#url').value); });
 $('#url').addEventListener('input', function(){ $('#go').disabled = state.busy || !$('#url').value.trim(); });
