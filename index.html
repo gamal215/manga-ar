@@ -685,7 +685,8 @@ function work(page, preBoxes){
       var total = state.items.length;
       state.items = state.items.filter(function(it){ return it.state!=='skip' && it.state!=='drop'; });
       var missed = state.items.filter(function(it){ return it.state==='fail'; }).length;
-      setNote(ok ? ('خلصت: '+ok+' فقاعة من '+total+' اتقرت واتترجمت.'+(missed? ' فقاعة واحدة معرفتش أقراها، اكتبها بإيدك من «عدّل النص».':'')+' راجع النص تحت وعدّل أي فقاعة غلط.')
+      var word = ok===1 ? 'فقاعة واحدة' : ok===2 ? 'فقاعتين' : (ok>=3 && ok<=10 ? ok+' فقاعات' : ok+' فقاعة');
+      setNote(ok ? ('خلصت: '+word+' من '+total+' اتقرت واتترجمت.'+(missed? ' فقاعة واحدة معرفتش أقراها، اكتبها بإيدك من «عدّل النص».':'')+' راجع النص تحت وعدّل أي فقاعة غلط.')
                  : 'مقدرتش أقرا الفقاعات. اضغط «أضف فقاعة» وعلّم على الفقاعة بإيدك.');
       prog(null); setBusy(false); drawList(); saveCache(); prefetchNext();
     });
