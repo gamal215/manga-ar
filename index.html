@@ -250,8 +250,9 @@ function erode(mask, w, h, passes){
 function detectPage(img, maxW, sx, sy, sw, sh){
   maxW = maxW || 1000;
   sx = sx||0; sy = sy||0;
-  sw = sw || (img.naturalWidth - sx);
-  sh = sh || (img.naturalHeight - sy);
+  var IW = img.naturalWidth || img.width, IH = img.naturalHeight || img.height;
+  sw = sw || (IW - sx);
+  sh = sh || (IH - sy);
   var scale = Math.min(1, maxW/sw);
   var w = Math.round(sw*scale), h = Math.round(sh*scale);
   var cv = document.createElement('canvas'); cv.width=w; cv.height=h;
@@ -468,7 +469,53 @@ function detectAll(img){
     var all = dropNested(left.concat(right));
     return all.sort(function(a,b){ return Math.abs(a.y-b.y)>40 ? a.y-b.y : b.x-a.x; });
   }
-  return dropNested(detectPage(img));
+  var first = dropNested(detectPage(img));
+  // vertical columns are easier to cluster when the page is read sideways:
+  // run a second pass on the rotated page and fold the boxes back
+  if(first.length < 8){
+    try{
+      var rc = document.createElement('canvas'); rc.width=H; rc.height=W;
+      var rx = rc.getContext('2d');
+      rx.translate(H,0); rx.rotate(Math.PI/2); rx.drawImage(img,0,0);
+      var rot = detectPage(rc);
+      var mapped = [];
+      for(var q=0;q<rot.length;q++){
+        var b=rot[q];
+        mapped.push({x:b.y, y:H-b.x-b.w, w:b.h, h:b.w, n:b.n, balloon:null});
+      }
+      var keep=[];
+      for(var m=0;m<mapped.length;m++){
+        var mb=mapped[m], hit=false;
+        for(var f2=0;f2<first.length;f2++){
+          var fb=first[f2];
+          var ox2=Math.max(0, Math.min(mb.x+mb.w, fb.x+fb.w)-Math.max(mb.x,fb.x));
+          var oy2=Math.max(0, Math.min(mb.y+mb.h, fb.y+fb.h)-Math.max(mb.y,fb.y));
+          if(ox2*oy2 > 0.4*mb.w*mb.h){ hit=true; break; }   // already covered by the normal pass
+        }
+        if(!hit) keep.push(mb);
+      }
+      first = dropNested(mergeOverlap(first.concat(keep)));
+    }catch(e){}
+  }
+  return first.sort(function(a,b){ return Math.abs(a.y-b.y)>40 ? a.y-b.y : b.x-a.x; });
+}
+function mergeOverlap(boxes){
+  var out=[];
+  for(var i=0;i<boxes.length;i++){
+    var a=boxes[i], drop=false;
+    for(var j=0;j<boxes.length;j++){
+      if(i===j) continue;
+      var b=boxes[j];
+      var ox=Math.max(0, Math.min(a.x+a.w, b.x+b.w)-Math.max(a.x,b.x));
+      var oy=Math.max(0, Math.min(a.y+a.h, b.y+b.h)-Math.max(a.y,b.y));
+      var inter=ox*oy, sa=a.w*a.h, sb=b.w*b.h;
+      if(inter > 0.55*Math.min(sa,sb)){
+        if(sb>sa || (sb===sa && j<i)){ drop=true; break; }
+      }
+    }
+    if(!drop) out.push(a);
+  }
+  return out;
 }
 
 /* ---------- OCR ---------- */
