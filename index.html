@@ -1275,12 +1275,17 @@ function work(page, preBoxes){
       var missed = state.items.filter(function(it){ return it.state==='fail'; }).length;
       var word = ok===1 ? 'فقاعة واحدة' : ok===2 ? 'فقاعتين' : (ok>=3 && ok<=10 ? ok+' فقاعات' : ok+' فقاعة');
       var missTxt = missed===1 ? ' فقاعة واحدة معرفتش أقراها' : (missed>1 ? ' '+missed+' فقاعات معرفتش أقراها' : '');
-      setNote(ok ? ('خلصت: '+word+' من '+total+' اتقرت واتترجمت.'+(missed? missTxt+', اكتبها بإيدك من «عدّل النص».':'')+' راجع النص تحت وعدّل أي فقاعة غلط.')
-                 : 'مقدرتش أقرا الفقاعات. اضغط «أضف فقاعة» وعلّم على الفقاعة بإيدك.');
-      prog(null); setBusy(false); drawList(); saveCache();
-      pageSave(page, state.items, state.engine);
-      hashIdxSet(state.pages[state.idx]||state.curUrl, imgHash(page));
-      prefetchNext();
+      var doneMsg = ok ? ('خلصت: '+word+' من '+total+' اتقرت واتترجمت.'+(missed? missTxt+', اكتبها بإيدك من «عدّل النص».':'')+' راجع النص تحت وعدّل أي فقاعة غلط.')
+                       : 'مقدرتش أقرا الفقاعات. اضغط «أضف فقاعة» وعلّم على الفقاعة بإيدك.';
+      prog(null); drawList(); saveCache();
+      // the page is only "done" once it is written to the device: a second slow run
+      // is worse than a moment of waiting here
+      setNote('بثبّت الصفحة على الجهاز…');
+      var h0=imgHash(page);
+      return pageSave(page, state.items, state.engine).then(function(){
+        hashIdxSet(state.pages[state.idx]||state.curUrl, h0);
+        setNote(doneMsg); setBusy(false); prefetchNext();
+      });
     });
   });
 }
