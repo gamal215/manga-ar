@@ -607,6 +607,27 @@ function inkRatio(img, box){
   return dark/n;
 }
 
+function isSfx(img, it){
+  // big stylised sound effects are not worth reading: they are short, and a wrong Arabic
+  // splashed over the art is worse than leaving them Japanese. Narration columns are thin
+  // and stay.
+  try{
+    if(it.balloon) return false;
+    var pad=3;
+    var x=Math.max(0,Math.round(it.x-pad)), y=Math.max(0,Math.round(it.y-pad));
+    var w=Math.min(img.naturalWidth-x, Math.round(it.w+pad*2)), h=Math.min(img.naturalHeight-y, Math.round(it.h+pad*2));
+    if(w<8||h<8) return false;
+    var sc=document.createElement('canvas');
+    sc.width=32; sc.height=Math.max(6, Math.round(32*h/w));
+    var c=sc.getContext('2d',{willReadFrequently:true});
+    c.imageSmoothingEnabled=true;
+    c.drawImage(img, x,y,w,h, 0,0,sc.width,sc.height);
+    var d=c.getImageData(0,0,sc.width,sc.height).data, dark=0, n=sc.width*sc.height;
+    for(var i=0;i<d.length;i+=4){ if((d[i]*0.3+d[i+1]*0.59+d[i+2]*0.11) < 110) dark++; }
+    var bold=dark/n;
+    return bold > 0.17;
+  }catch(e){ return false; }
+}
 function ocrSmart(img, it){
   var tries = [
     {box:it, pad:7, scale:1.5},
@@ -1135,6 +1156,11 @@ function runItems(page, items, hooks){
   function step(){
     if(!queue.length) return Promise.resolve();
     var idx=queue.shift();
+    if(!items[idx].manual && isSfx(page, items[idx])){
+      items[idx].state='sfx'; done++;
+      if(hooks.step) hooks.step(done, items.length, items);
+      return step();
+    }
     items[idx].state='ocr';
     if(hooks.step) hooks.step(done, items.length, items);
     return ocrSmart(page, items[idx]).then(function(res){
@@ -1169,7 +1195,7 @@ function runItems(page, items, hooks){
   return Promise.all(runners).then(function(){
     var pageArea = page.naturalWidth*page.naturalHeight;
     var kept = items.filter(function(it){
-      if(it.state==='skip' || it.state==='drop') return false;
+      if(it.state==='skip' || it.state==='drop' || it.state==='sfx') return false;
       if(it.w*it.h < pageArea*0.0025 && (it.ja||'').length < 6 && !it.balloon) return false;  // a speck, not a bubble
       return true;
     });
