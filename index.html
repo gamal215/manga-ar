@@ -95,7 +95,7 @@
     <p id="engine" class="fine hide"></p>
   </div>
 
-  <footer>© جمال أيمن — الأداة مجانية ومفتوحة المصدر (MIT).<br>الترجمة بتشتغل على خدمات مجانية، فأول استخدام ممكن يكون بطيء شوية.<br>مفيش أي صفحة بتتخزن على السيرفر: كل الشغل بيحصل في المتصفح.</footer>
+  <footer>© جمال أيمن — الأداة مجانية ومفتوحة المصدر (MIT).<br>الترجمة بتشتغل على خدمات مجانية، فأول استخدام ممكن يكون بطيء شوية.<br>مفيش أي صفحة بتتخزن على السيرفر: كل الشغل بيحصل في المتصفح.<br><br>الأداة بتشتغل على فقاعات الحوار. عمود السرد الطويل اللي جنب الرسم (النص الياباني الراسي اللي مش جوه بالون) بيفضل ياباني زي ما هو — ده مش عيب، الأداة مش بتحاول تترجمه. وكمان أي فقاعة على حرف الصفحة أو مقطوعة بخط بانل ممكن تطلع أضيق من اللازم، وتقدر تعدّل النص أو تضيف فقاعة بإيدك.</footer>
 </div>
 <script>
 (function(){
@@ -796,7 +796,8 @@ function paintBalloon(ctx, b){
   sx.putImageData(imd,0,0);
   ctx.save();
   ctx.imageSmoothingEnabled=true;
-  ctx.drawImage(sc, b.x, b.y, b.w, b.h);
+  // draw 2px inside the balloon bbox so the balloon's own outline survives
+  ctx.drawImage(sc, b.x+2, b.y+2, Math.max(1,b.w-4), Math.max(1,b.h-4));
   ctx.restore();
 }
 
@@ -857,6 +858,41 @@ function blobRect(img, it){
     return best;
   }catch(e){ return null; }
 }
+
+function growRect(img, it){
+  // a balloon cut by a panel line is not a closed white area, so grow a rectangle
+  // outward from the text while the next row/column is still mostly paper
+  try{
+    var IW=img.naturalWidth, IH=img.naturalHeight;
+    var pad=Math.round(Math.max(it.w,it.h)*1.6);
+    var x0=Math.max(0,Math.round(it.x-pad)), y0=Math.max(0,Math.round(it.y-pad));
+    var x1=Math.min(IW,Math.round(it.x+it.w+pad)), y1=Math.min(IH,Math.round(it.y+it.h+pad));
+    var w=x1-x0, h=y1-y0; if(w<24||h<24) return null;
+    var cv=document.createElement('canvas'); cv.width=w; cv.height=h;
+    var cx=cv.getContext('2d',{willReadFrequently:true});
+    cx.drawImage(img,x0,y0,w,h,0,0,w,h);
+    var d=cx.getImageData(0,0,w,h).data, n=w*h, light=new Uint8Array(n);
+    for(var i=0,p2=0;i<n;i++,p2+=4) light[i] = (d[p2]*0.299+d[p2+1]*0.587+d[p2+2]*0.114) > 150 ? 1 : 0;
+    var bx0=Math.max(1,Math.round(it.x-x0)), by0=Math.max(1,Math.round(it.y-y0));
+    var bx1=Math.min(w-2,Math.round(it.x+it.w-x0)), by1=Math.min(h-2,Math.round(it.y+it.h-y0));
+    function colRatio(x){ var c=0,t=0; for(var y=by0;y<=by1;y++){ t++; if(light[y*w+x]) c++; } return t?c/t:0; }
+    function rowRatio(y){ var c=0,t=0; for(var x=bx0;x<=bx1;x++){ t++; if(light[y*w+x]) c++; } return t?c/t:0; }
+    var maxW=Math.round(it.w*3.4), maxH=Math.round(it.h*2.4);
+    while(bx0>1 && (bx1-bx0)<maxW && colRatio(bx0-1)>=0.85) bx0--;
+    while(bx1<w-2 && (bx1-bx0)<maxW && colRatio(bx1+1)>=0.85) bx1++;
+    while(by0>1 && (by1-by0)<maxH && rowRatio(by0-1)>=0.85) by0--;
+    while(by1<h-2 && (by1-by0)<maxH && rowRatio(by1+1)>=0.85) by1++;
+    var bw=bx1-bx0+1, bh=by1-by0+1;
+    if(bw < it.w*1.15 && bh < it.h*1.15) return null;
+    // must look like the inside of a balloon, not a block of artwork or a wall of text
+    var lit=0, tot=0;
+    for(var yy4=by0; yy4<=by1; yy4+=2){
+      for(var xx4=bx0; xx4<=bx1; xx4+=2){ tot++; if(light[yy4*w+xx4]) lit++; }
+    }
+    if(!tot || lit/tot < 0.72) return null;
+    return {x:bx0+x0, y:by0+y0, w:bw, h:bh, area:bw*bh};
+  }catch(e){ return null; }
+}
 function renderPage(){
   var cv=$('#cv'), img=state.img;
   if(!cv||!img) return;
@@ -868,18 +904,48 @@ function renderPage(){
     if(!it.ar) return;
     var r=itemRect(it,W,H);
     // only for tall, narrow text (a vertical column): give it the disc around it
-    var bl = (!it.balloon && it.h > it.w*1.4) ? blobRect(img, it) : null;
-    if(bl) r = {x:bl.x, y:bl.y, w:bl.w, h:bl.h, radius:Math.min(bl.w,bl.h)*0.22};
+    var bl = (!it.balloon && it.h > it.w*1.4) ? (blobRect(img, it) || growRect(img, it)) : null;
+    if(bl){
+      // a disc around the text, centred on it, so the Arabic sits in the balloon
+      var side=Math.max(bl.w, bl.h)*1.08;
+      var ccx=bl.x+bl.w/2, ccy=bl.y+bl.h/2;
+      bl={x:Math.max(0,Math.round(ccx-side/2)), y:Math.max(0,Math.round(ccy-side/2)), w:Math.round(side), h:Math.round(side)};
+      if(bl.x+bl.w>W) bl.x=Math.max(0,W-bl.w);
+      if(bl.y+bl.h>H) bl.y=Math.max(0,H-bl.h);
+      r = {x:bl.x, y:bl.y, w:bl.w, h:bl.h, radius:Math.min(bl.w,bl.h)*0.22};
+    }
     var fit = layoutText(ctx, it.ar, r, it.balloon || bl || null);
     if(it.balloon && it.balloon.mask){
       paintBalloon(ctx, it.balloon);
     } else if(bl){
-      ctx.save();
-      ctx.fillStyle='#fdfdf8';
-      ctx.beginPath();
-      ctx.ellipse(bl.x+bl.w/2, bl.y+bl.h/2, bl.w/2-1, bl.h/2-1, 0, 0, Math.PI*2);
-      ctx.fill();
-      ctx.restore();
+      // wipe the Japanese inside that disc, but never paint over dark artwork
+      var bw2=Math.round(bl.w*0.74), bh2=Math.round(bl.h*0.74);
+      var wx=Math.round(bl.x+(bl.w-bw2)/2), wy=Math.round(bl.y+(bl.h-bh2)/2);
+      var tc2=document.createElement('canvas'); tc2.width=bw2; tc2.height=bh2;
+      var tcx=tc2.getContext('2d',{willReadFrequently:true});
+      tcx.drawImage(img, wx, wy, bw2, bh2, 0, 0, bw2, bh2);
+      var im2=tcx.getImageData(0,0,bw2,bh2), dd2=im2.data;
+      var cx3=bw2/2, cy3=bh2/2;
+      for(var yy3=0;yy3<bh2;yy3++){
+        var ny3=(yy3-cy3)/cy3;
+        for(var xx3=0;xx3<bw2;xx3++){
+          var nx3=(xx3-cx3)/cx3;
+          if(nx3*nx3+ny3*ny3>1) continue;
+          var q5=(yy3*bw2+xx3)*4;
+          if(dd2[q5]*0.299+dd2[q5+1]*0.587+dd2[q5+2]*0.114 < 247){ dd2[q5]=253; dd2[q5+1]=253; dd2[q5+2]=248; dd2[q5+3]=255; }
+        }
+      }
+      // and clear the original text block itself, so no glyph is left under the Arabic
+      var tx0=Math.max(0, Math.round(it.x-wx)-3), ty0=Math.max(0, Math.round(it.y-wy)-3);
+      var tx1=Math.min(bw2-1, Math.round(it.x+it.w-wx)+3), ty1=Math.min(bh2-1, Math.round(it.y+it.h-wy)+3);
+      for(var yy5=ty0; yy5<=ty1; yy5++){
+        for(var xx5=tx0; xx5<=tx1; xx5++){
+          var q6=(yy5*bw2+xx5)*4;
+          if(dd2[q6]*0.299+dd2[q6+1]*0.587+dd2[q6+2]*0.114 < 247){ dd2[q6]=253; dd2[q6+1]=253; dd2[q6+2]=248; dd2[q6+3]=255; }
+        }
+      }
+      tcx.putImageData(im2,0,0);
+      ctx.drawImage(tc2, wx, wy);
     } else {
       // no balloon shape found: wipe the text block, but keep the artwork and the
       // balloon outline that sit outside the text's own column
