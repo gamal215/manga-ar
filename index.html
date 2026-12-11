@@ -98,6 +98,7 @@
     <div class="row">
       <button id="save" class="ghost" style="flex:1">احفظ الصورة</button>
       <button id="add" class="ghost" style="flex:1">أضف فقاعة</button>
+      <button id="skipB" class="ghost hide" style="flex:0 0 auto;padding:12px 10px;font-size:.9rem">المتخطّى</button>
     </div>
     <p id="addHint" class="note hide">اضغط على الفقاعة في الصورة، والتطبيق يقراها ويترجمها.</p>
     <p class="fine" style="margin:8px 0 0">أي فقاعة سقطت من الأداة: دوس عليها في الصورة واكتب العربي بإيدك. اسحب جوه فقاعة كتبتها بإيدك عشان تكبّرها، والنص بيكبّر معاها لوحده. وفيه سهمين فوق الصورة بيعدّوك على الفقاعات واحدة واحدة.</p>
@@ -120,7 +121,7 @@ var IMG = function(u, w){ return 'https://images.weserv.nl/?url=' + encodeURICom
 var SPACES = ['https://gryan-galario-manga-ocr-demo.hf.space','https://hsiaoseanhs-manga-ocr-demo.hf.space'];
 var FONT = '"Noto Naskh Arabic","Noto Sans Arabic",Tahoma,"Segoe UI",Arial,sans-serif';
 
-var state = { pages:[], idx:0, img:null, items:[], sel:null, addMode:false, busy:false, engine:'', cache:{} };
+var state = { pages:[], idx:0, img:null, items:[], sel:null, addMode:false, busy:false, engine:'', cache:{}, showSkipped:false };
 
 function setNote(t){ var n=$('#note'); if(!t){n.classList.add('hide');return;} n.textContent=t; n.classList.remove('hide'); }
 function setErr(t){ var n=$('#err'); if(!t){n.classList.add('hide');return;} n.textContent=t; n.classList.remove('hide'); }
@@ -936,6 +937,17 @@ function renderPage(){
   ctx.direction='rtl';
   ctx.drawImage(img,0,0,W,H);
   state.items.forEach(function(it,i){
+    if(it.state==='sfx' && !it.ar){
+      if(state.showSkipped){
+        ctx.save(); ctx.fillStyle='rgba(31,111,74,.07)';
+        ctx.fillRect(it.x+1, it.y+1, Math.max(2,it.w-2), Math.max(2,it.h-2));
+        ctx.setLineDash([7,6]); ctx.lineWidth=Math.max(1.6, Math.min(W,H)*0.0032);
+        ctx.strokeStyle='rgba(31,111,74,.55)';
+        ctx.strokeRect(it.x+1, it.y+1, Math.max(2,it.w-2), Math.max(2,it.h-2));
+        ctx.restore();
+      }
+      return;
+    }
     if(!it.ar) return;
     var r=itemRect(it,W,H);
     // only for tall, narrow text (a vertical column): give it the disc around it
@@ -1038,9 +1050,23 @@ function drawList(){
   if(sr) sr.classList[state.items.length?'remove':'add']('hide');
   if(!state.items.length){ card.classList.add('hide'); ol.innerHTML=''; return; }
   card.classList.remove('hide');
-  $('#listLbl').textContent = 'الفقاعات (' + state.items.length + ')';
+  var realCount = state.items.filter(function(x){ return x.state!=='sfx'; }).length;
+  var skipCount = state.items.length - realCount;
+  $('#listLbl').textContent = 'الفقاعات (' + realCount + ')';
+  var sl=$('#stepLbl');
+  if(sl){
+    var ord0=stepOrder(), pos0 = state.sel==null ? -1 : ord0.indexOf(state.sel);
+    sl.textContent = ord0.length ? ('فقاعة '+(pos0<0?1:pos0+1)+' من '+ord0.length) : '';
+  }
+  var sb=$('#skipB');
+  if(sb){
+    sb.classList[skipCount?'remove':'add']('hide');
+    sb.classList[state.showSkipped?'add':'remove']('on');
+    sb.textContent = 'المتخطّى (' + skipCount + ')';
+  }
   ol.innerHTML='';
   state.items.forEach(function(it,i){
+    if(it.state==='sfx') return;
     var li=document.createElement('li'); li.className='item'+(state.sel===i?' sel':'');
     var head=document.createElement('div'); head.className='head';
     var badge=document.createElement('span'); badge.className='badge'; badge.textContent=String(i+1);
@@ -1195,11 +1221,12 @@ function runItems(page, items, hooks){
   return Promise.all(runners).then(function(){
     var pageArea = page.naturalWidth*page.naturalHeight;
     var kept = items.filter(function(it){
-      if(it.state==='skip' || it.state==='drop' || it.state==='sfx') return false;
+      if(it.state==='skip' || it.state==='drop') return false;
       if(it.w*it.h < pageArea*0.0025 && (it.ja||'').length < 6 && !it.balloon) return false;  // a speck, not a bubble
       return true;
     });
-    return {items:kept, ok:kept.filter(function(it){return it.state==='done';}).length, total:kept.length};
+    return {items:kept, ok:kept.filter(function(it){return it.state==='done';}).length,
+            total:kept.filter(function(it){return it.state!=='sfx';}).length};
   });
 }
 
@@ -1358,6 +1385,11 @@ $('#save').onclick = function(){
     setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 4000);
   },'image/jpeg',0.92);
 };
+$('#skipB').onclick = function(){
+  state.showSkipped=!state.showSkipped;
+  renderPage(); drawList();
+  setNote(state.showSkipped ? 'المربعات المنقّطة دي بلوكات اتخطّت (مؤثرات صوتية غالبًا). دوس على أي واحد يتقرا ويتترجم.' : '');
+};
 $('#nextB').onclick = function(){ stepTo(1); };
 $('#prevB').onclick = function(){ stepTo(-1); };
 $('#add').onclick = function(){
@@ -1366,8 +1398,24 @@ $('#add').onclick = function(){
   $('#addHint').classList.toggle('hide', !state.addMode);
   $('#add').textContent = state.addMode ? 'علّم على الفقاعة…' : 'أضف فقاعة';
 };
+function translateSkipped(i){
+  var it=state.items[i]; if(!it) return;
+  it.state='ocr'; drawList(); renderPage();
+  setNote('بقرا البلوك ده…');
+  ocrSmart(state.img, it).then(function(res){
+    var ja=(res.txt||'').trim(); it.ja=ja;
+    if(!/[\u3040-\u30ff\u3400-\u4fff\u4e00-\u9fff]/.test(ja)) throw new Error('no-ja');
+    return translateJa(ja).then(function(tr){
+      if(tr.src) state.engine=tr.src;
+      it.ar=polishAr(tr.ar, ja); it.state = it.ar?'done':'fail';
+    });
+  }).catch(function(){ it.state='fail'; }).then(function(){
+    drawList(); renderPage(); if(state.pages.length) saveCache();
+    setNote(it.ar ? 'تمام. البلوك ده اتقرا واتترجم، وتقدر تعدّل النص من اللستة.' : 'البلوك ده مش راضي يتقرا. دوس عليه في الصورة واكتب العربي بإيدك.');
+  });
+}
 function stepOrder(){
-  return state.items.map(function(it,i){ return i; }).sort(function(a,b){
+  return state.items.map(function(it,i){ return i; }).filter(function(i){ return state.items[i].state!=='sfx'; }).sort(function(a,b){
     var A=state.items[a], B=state.items[b];
     var ba=Math.round(A.y/60), bb=Math.round(B.y/60);
     if(ba!==bb) return ba-bb;
@@ -1465,6 +1513,13 @@ $('#cv').onclick = function(e){
     for(var i2=0;i2<state.items.length;i2++){
       var it2=state.items[i2], m2=Math.max(10, Math.min(it2.w,it2.h)*0.15);
       if(px2>=it2.x-m2 && px2<=it2.x+it2.w+m2 && py2>=it2.y-m2 && py2<=it2.y+it2.h+m2) hit=i2;
+    }
+    if(state.showSkipped){
+      for(var s2=0;s2<state.items.length;s2++){
+        var si=state.items[s2];
+        if(si.state!=='sfx') continue;
+        if(px2>=si.x && px2<=si.x+si.w && py2>=si.y && py2<=si.y+si.h){ translateSkipped(s2); return; }
+      }
     }
     if(hit>=0){ state.sel=hit; drawList(); renderPage(); openEditor(hit); return; }
     var sz=Math.round(state.img.naturalWidth/5.2);
