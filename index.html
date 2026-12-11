@@ -43,6 +43,11 @@
   footer{margin-top:22px;padding-top:12px;border-top:1px solid var(--line);font-size:.8rem;color:var(--ink2);text-align:center;line-height:1.9}
   .hide{display:none!important}
   #pgLabel{flex:1 1 auto;text-align:center;font-weight:600;font-size:.95rem}
+  #cvWrap{position:relative;line-height:0}
+  #tapEd{position:absolute;z-index:9;background:#fff;border:1px solid var(--green);border-radius:12px;
+    padding:7px;box-shadow:0 8px 24px rgba(0,0,0,.24);display:flex;gap:6px;align-items:flex-start;line-height:1.4}
+  #tapEd textarea{min-height:58px;font-size:16px;line-height:1.6;border-radius:8px;padding:6px 8px;direction:rtl;margin:0}
+  #tapEd .ok{min-height:38px;padding:6px 12px;font-size:.92rem}
 </style>
 </head>
 <body>
@@ -81,12 +86,13 @@
 
   <div id="pageCard" class="card hide">
     <p class="lbl">الصفحة</p>
-    <canvas id="cv"></canvas>
+    <div id="cvWrap"><canvas id="cv"></canvas></div>
     <div class="row">
       <button id="save" class="ghost" style="flex:1">احفظ الصورة</button>
       <button id="add" class="ghost" style="flex:1">أضف فقاعة</button>
     </div>
     <p id="addHint" class="note hide">اضغط على الفقاعة في الصورة، والتطبيق يقراها ويترجمها.</p>
+    <p class="fine" style="margin:8px 0 0">أي فقاعة سقطت من الأداة: دوس عليها في الصورة واكتب العربي بإيدك.</p>
   </div>
 
   <div id="listCard" class="card hide">
@@ -915,7 +921,9 @@ function renderPage(){
       r = {x:bl.x, y:bl.y, w:bl.w, h:bl.h, radius:Math.min(bl.w,bl.h)*0.22};
     }
     var fit = layoutText(ctx, it.ar, r, it.balloon || bl || null);
-    if(it.balloon && it.balloon.mask){
+    if(it.manual){
+      // a bubble the user placed by hand: keep the page underneath, the text carries a halo
+    } else if(it.balloon && it.balloon.mask){
       paintBalloon(ctx, it.balloon);
     } else if(bl){
       // wipe the Japanese inside that disc, but never paint over dark artwork
@@ -978,6 +986,12 @@ function renderPage(){
     }
     ctx.fillStyle='#12100d'; ctx.textAlign='center'; ctx.textBaseline='middle';
     var total=fit.lines.length*fit.lh, ty=r.y+r.h/2-total/2+fit.lh/2;
+    if(it.manual){
+      ctx.lineJoin='round'; ctx.lineWidth=Math.max(3, Math.round(fit.size*0.36));
+      ctx.strokeStyle='rgba(253,253,248,.94)'; ctx.textAlign='center'; ctx.textBaseline='middle';
+      var ty2=r.y+r.h/2-total/2+fit.lh/2;
+      for(var l2=0;l2<fit.lines.length;l2++){ ctx.strokeText(fit.lines[l2], r.x+r.w/2, ty2); ty2+=fit.lh; }
+    }
     for(var l=0;l<fit.lines.length;l++){ ctx.fillText(fit.lines[l], r.x+r.w/2, ty); ty+=fit.lh; }
   });
 }
@@ -1017,7 +1031,7 @@ function pageSave(u, i, img, items, engine){
   return caches.open(PAGE_CACHE).then(function(c){
     var cv=document.createElement('canvas'); cv.width=img.naturalWidth; cv.height=img.naturalHeight;
     try{ cv.getContext('2d').drawImage(img,0,0); }catch(e){ return; }
-    var slim=items.map(function(it){ return {x:it.x,y:it.y,w:it.w,h:it.h,ja:it.ja,ar:it.ar,state:it.state,balloon:null}; });
+    var slim=items.map(function(it){ return {x:it.x,y:it.y,w:it.w,h:it.h,ja:it.ja,ar:it.ar,state:it.state,balloon:null,manual:!!it.manual}; });
     c.put(key+'.json', new Response(JSON.stringify({items:slim, engine:engine||''}), {headers:{'content-type':'application/json'}}));
     return new Promise(function(res){
       cv.toBlob(function(b){
@@ -1304,9 +1318,52 @@ $('#add').onclick = function(){
   $('#addHint').classList.toggle('hide', !state.addMode);
   $('#add').textContent = state.addMode ? 'علّم على الفقاعة…' : 'أضف فقاعة';
 };
+function removeEd(){ var el=$('#tapEd'); if(el) el.remove(); state.ed=null; }
+function openEditor(i){
+  var cv=$('#cv'); if(!cv || !state.img) return;
+  var it=state.items[i]; if(!it) return;
+  removeEd();
+  var wrap=$('#cvWrap'), wr=wrap.getBoundingClientRect(), cr=cv.getBoundingClientRect();
+  var sc=cr.width/state.img.naturalWidth;
+  var d=document.createElement('div'); d.id='tapEd';
+  var ta=document.createElement('textarea');
+  ta.dir='rtl'; ta.placeholder='اكتب العربي هنا'; ta.value=it.ar||'';
+  var ok=document.createElement('button'); ok.className='ok'; ok.textContent='تم';
+  d.appendChild(ta); d.appendChild(ok);
+  wrap.appendChild(d);
+  var wpx=Math.max(170, Math.min(wr.width-16, (it.w*sc)*1.9));
+  var left=(it.x*sc)+(it.w*sc)/2-wpx/2;
+  left=Math.max(4, Math.min(Math.max(4,wr.width-wpx-4), left));
+  var top=(it.y*sc)+(it.h*sc)+6;
+  if(top+118>wr.height) top=Math.max(4, (it.y*sc)-118);
+  d.style.width=wpx+'px'; d.style.left=left+'px'; d.style.top=top+'px';
+  state.ed={i:i};
+  ta.oninput=function(){ state.items[i].ar=ta.value; state.items[i].state=ta.value?'done':'manual'; renderPage(); };
+  ta.addEventListener('keydown',function(ev){ if(ev.key==='Escape'){ ev.preventDefault(); ok.onclick(); } });
+  ok.onclick=function(){ removeEd(); drawList(); renderPage(); if(state.pages.length) saveCache(); setNote('تمام. النص اتثبت على الصورة، و«احفظ الصورة» بينزّل الصفحة بالنص.'); };
+  setTimeout(function(){ try{ ta.focus(); }catch(e){} }, 40);
+}
 $('#cv').onclick = function(e){
-  if(!state.addMode || !state.img) return;
+  if(!state.img) return;
   var cv=$('#cv'), r=cv.getBoundingClientRect();
+  var sc2=cv.width/r.width;
+  if(!state.addMode){
+    var px2=(e.clientX-r.left)*sc2, py2=(e.clientY-r.top)*sc2;
+    var hit=-1;
+    for(var i2=0;i2<state.items.length;i2++){
+      var it2=state.items[i2], m2=Math.max(10, Math.min(it2.w,it2.h)*0.15);
+      if(px2>=it2.x-m2 && px2<=it2.x+it2.w+m2 && py2>=it2.y-m2 && py2<=it2.y+it2.h+m2) hit=i2;
+    }
+    if(hit>=0){ state.sel=hit; drawList(); renderPage(); openEditor(hit); return; }
+    var sz=Math.round(state.img.naturalWidth/5.2);
+    state.items.push({x:Math.max(0,Math.round(px2-sz/2)), y:Math.max(0,Math.round(py2-sz*0.36)),
+      w:sz, h:Math.round(sz*0.72), balloon:null, ja:'', ar:'', state:'manual', manual:true});
+    state.sel=state.items.length-1;
+    drawList(); renderPage(); openEditor(state.items.length-1);
+    setNote('اكتب العربي في المربع اللي فوق الصورة، واضغط «تم». النص بيتثبت على الصورة و«احفظ الصورة» بينزّلها بيه.');
+    return;
+  }
+  if(!state.addMode || !state.img) return;
   var x=Math.round(((e.clientX-r.left)/r.width)*state.img.naturalWidth);
   var y=Math.round(((e.clientY-r.top)/r.height)*state.img.naturalHeight);
   var size=Math.round(state.img.naturalWidth/4.5);
