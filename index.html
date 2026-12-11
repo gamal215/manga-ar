@@ -1090,11 +1090,30 @@ function drawList(){
 function saveCache(){ state.cache[state.idx] = {items: state.items, engine: state.engine}; }
 
 /* ---------- finished pages kept on the device ---------- */
-var PAGE_CACHE='manga-ar-pages-v1';
-function pageKey(u, i){ return location.origin+'/__manga/'+encodeURIComponent(u||'one')+'/'+i; }
-function pageSave(u, i, img, items, engine){
+var PAGE_CACHE='manga-ar-pages-v2';
+function imgHash(img){
+  // a fingerprint of the picture itself: same page in, same bubbles and same Arabic out,
+  // whichever way it arrived (link, upload, second visit)
+  try{
+    var s=document.createElement('canvas'); s.width=32; s.height=32;
+    var c=s.getContext('2d',{willReadFrequently:true});
+    c.drawImage(img,0,0,32,32);
+    var d=c.getImageData(0,0,32,32).data, h1=2166136261>>>0, h2=5381>>>0;
+    for(var i=0;i<d.length;i+=4){
+      var v=(d[i]*3+d[i+1]*6+d[i+2])>>3;
+      h1^=v; h1=(h1*16777619)>>>0;
+      h2=((h2*33)^v)>>>0;
+    }
+    return ('0000000'+h1.toString(16)).slice(-8)+('0000000'+h2.toString(16)).slice(-8)+'-'+img.naturalWidth+'x'+img.naturalHeight;
+  }catch(e){ return 'nohash'; }
+}
+function pageKey(h){ return location.origin+'/__manga-h/'+h; }
+var HASHIDX='manga-ar-hashidx-v1';
+function hashIdxGet(u){ try{ var m=JSON.parse(localStorage.getItem(HASHIDX)||'{}'); return m[u]||null; }catch(e){ return null; } }
+function hashIdxSet(u,h){ if(!u||!h) return; try{ var m=JSON.parse(localStorage.getItem(HASHIDX)||'{}'); m[u]=h; localStorage.setItem(HASHIDX, JSON.stringify(m)); }catch(e){} }
+function pageSave(img, items, engine){
   if(!window.caches || !img) return Promise.resolve();
-  var key=pageKey(u,i);
+  var key=pageKey(imgHash(img));
   return caches.open(PAGE_CACHE).then(function(c){
     var cv=document.createElement('canvas'); cv.width=img.naturalWidth; cv.height=img.naturalHeight;
     try{ cv.getContext('2d').drawImage(img,0,0); }catch(e){ return; }
@@ -1108,9 +1127,9 @@ function pageSave(u, i, img, items, engine){
     });
   }).catch(function(){});
 }
-function pageLoad(u, i){
-  if(!window.caches) return Promise.resolve(null);
-  var key=pageKey(u,i);
+function pageLoad(hash){
+  if(!window.caches || !hash) return Promise.resolve(null);
+  var key=pageKey(hash);
   return caches.open(PAGE_CACHE).then(function(c){
     return Promise.all([c.match(key+'.jpg'), c.match(key+'.json')]).then(function(r){
       if(!r[0] || !r[1]) return null;
@@ -1135,18 +1154,19 @@ function translateChapter(){
     if(state.cache[k]){ ok++; prog(i/total); return tick(); }
     setNote('بترجم الشابتر… صفحة '+(k+1)+' من '+total);
     prog(i/total);
-    return pageLoad(state.curUrl, k).then(function(saved){
+    return loadAnyImage(state.pages[k]).then(function(pg){
+      return pageLoad(imgHash(pg)).then(function(saved){
       if(saved){
         state.cache[k]={items:saved.items, engine:saved.engine};
         ok++; return tick();
       }
-      return loadAnyImage(state.pages[k]).then(function(pg){
       var boxes=detectAll(pg);
       if(!boxes.length){ state.cache[k]={items:[],engine:state.engine}; ok++; return tick(); }
       var items=boxes.map(function(b){ return {x:b.x,y:b.y,w:b.w,h:b.h,balloon:b.balloon,ja:'',ar:'',state:'wait'}; });
       return runItems(pg, items, {}).then(function(res){
         state.cache[k]={items:res.items, engine:state.engine};
-        pageSave(state.curUrl, k, pg, res.items, state.engine);
+        pageSave(pg, res.items, state.engine);
+        hashIdxSet(state.pages[k], imgHash(pg));
         if(res.ok) ok++;
         return tick();
       });
@@ -1258,7 +1278,8 @@ function work(page, preBoxes){
       setNote(ok ? ('خلصت: '+word+' من '+total+' اتقرت واتترجمت.'+(missed? missTxt+', اكتبها بإيدك من «عدّل النص».':'')+' راجع النص تحت وعدّل أي فقاعة غلط.')
                  : 'مقدرتش أقرا الفقاعات. اضغط «أضف فقاعة» وعلّم على الفقاعة بإيدك.');
       prog(null); setBusy(false); drawList(); saveCache();
-      pageSave(state.curUrl, state.idx, page, state.items, state.engine);
+      pageSave(page, state.items, state.engine);
+      hashIdxSet(state.pages[state.idx]||state.curUrl, imgHash(page));
       prefetchNext();
     });
   });
@@ -1280,11 +1301,12 @@ function openPage(i){
   var cached = state.cache[i];
   var ready = (state.pre && state.pre.i===i) ? state.pre : null;
   setBusy(true); setNote('بجيب صفحة '+(i+1)+'…');
-  var first = (cached || ready) ? Promise.resolve(null) : pageLoad(state.curUrl, i);
-  first.then(function(saved){
-    if(saved){
-      state.img=saved.img; state.items=saved.items; state.engine=saved.engine;
-      state.cache[i]={items:saved.items, engine:saved.engine};
+  var known = hashIdxGet(state.pages[i]);
+  var trySaved = (known && !ready) ? pageLoad(known) : Promise.resolve(null);
+  trySaved.then(function(prev){
+    if(prev){
+      state.img=prev.img; state.items=prev.items; state.engine=prev.engine||'';
+      state.cache[i]={items:prev.items, engine:prev.engine};
       state.sel=null; $('#pageCard').classList.remove('hide');
       drawList(); renderPage(); setBusy(false); prog(null);
       setNote('صفحة '+(i+1)+' من '+state.pages.length+' — محفوظة على الجهاز.');
@@ -1299,11 +1321,20 @@ function openPage(i){
       state.items=cached.items; state.engine=cached.engine||'';
       drawList(); renderPage(); setBusy(false); prog(null);
       setNote('صفحة '+(i+1)+' من '+state.pages.length+' — مترجمة قبل كده.');
-    } else {
+      return null;
+    }
+    return pageLoad(imgHash(pg)).then(function(saved){
+      if(saved){
+        state.items=saved.items; state.engine=saved.engine||'';
+        state.cache[i]={items:saved.items, engine:saved.engine};
+        drawList(); renderPage(); setBusy(false); prog(null);
+        setNote('صفحة '+(i+1)+' من '+state.pages.length+' — نفس الصفحة اتعملت قبل كده، فتحتها من المحفوظ.');
+        return null;
+      }
       var pre = ready ? ready.boxes : null;
       state.pre=null;
       return work(pg, pre);
-      }
+    });
     });
   }).catch(function(){ setErr('مقدرتش أحمّل الصفحة دي من الموقع. افتح الصورة لوحدها والصق رابطها هنا.'); setBusy(false); });
 }
@@ -1348,7 +1379,16 @@ $('#demo').onclick = function(e){
     .then(function(pg){
       state.pages=[]; state.cache={}; state.idx=0; updateNav();
       state.img=pg; setBusy(true); setNote('بشتغل على الصفحة…');
-      return work(pg);
+      return pageLoad(imgHash(pg)).then(function(saved){
+        if(saved){
+          state.items=saved.items; state.engine=saved.engine||''; state.sel=null;
+          $('#pageCard').classList.remove('hide');
+          drawList(); renderPage(); setBusy(false); prog(null);
+          setNote('الصفحة دي اتعملت قبل كده — فتحتها من المحفوظ على الجهاز.');
+          return;
+        }
+        return work(pg);
+      });
     })
     .catch(function(){ setErr('مش عارف أجيب صفحة المثال. جرّب تلصق رابط صورة.'); setBusy(false); });
 };
@@ -1365,7 +1405,16 @@ $('#file').onchange = function(e){
     loadImage(String(fr.result)).then(function(pg){
       state.pages=[]; state.cache={}; state.idx=0; updateNav();
       state.img=pg; setBusy(true); setNote('بشتغل على الصورة…');
-      return work(pg);
+      return pageLoad(imgHash(pg)).then(function(saved){
+        if(saved){
+          state.items=saved.items; state.engine=saved.engine||''; state.sel=null;
+          $('#pageCard').classList.remove('hide');
+          drawList(); renderPage(); setBusy(false); prog(null);
+          setNote('الصورة دي اتعملت قبل كده — فتحتها من المحفوظ على الجهاز.');
+          return;
+        }
+        return work(pg);
+      });
     }).catch(function(){ setErr('الملف مش صورة مقروءة.'); setBusy(false); });
   };
   fr.readAsDataURL(f);
