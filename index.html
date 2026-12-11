@@ -62,6 +62,7 @@
       </label>
       <button id="paste" class="ghost" style="flex:1">الصق من الحافظة</button>
     </div>
+    <p class="fine" style="text-align:center;margin:10px 0 0"><a href="#" id="demo" style="color:#0e7a52;font-weight:700;text-decoration:none">جرّب على صفحة مثال ←</a></p>
     <p id="note" class="note hide"></p>
     <p id="err" class="err hide"></p>
     <div id="bar" class="bar hide"><i></i></div>
@@ -1057,6 +1058,21 @@ function start(raw){
 /* ---------- events ---------- */
 try{ fetchT(SPACES[0]+'/config', 20000).catch(function(){}); }catch(e){}
 $('#go').onclick = function(){ start($('#url').value); };
+$('#go').disabled = true;
+$('#demo').onclick = function(e){
+  e.preventDefault();
+  if(state.busy) return;
+  setNote('بجيب صفحة المثال…'); setBusy(true);
+  fetch('demo.jpg').then(function(r){ if(!r.ok) throw new Error('demo'); return r.blob(); })
+    .then(function(bl){ return new Promise(function(res,rej){ var fr=new FileReader(); fr.onload=function(){res(String(fr.result));}; fr.onerror=rej; fr.readAsDataURL(bl); }); })
+    .then(function(src){ return loadImage(src); })
+    .then(function(pg){
+      state.pages=[]; state.cache={}; state.idx=0; updateNav();
+      state.img=pg; setBusy(true); setNote('بشتغل على الصفحة…');
+      return work(pg);
+    })
+    .catch(function(){ setErr('مش عارف أجيب صفحة المثال. جرّب تلصق رابط صورة.'); setBusy(false); });
+};
 $('#url').addEventListener('keydown', function(e){ if(e.key==='Enter') start($('#url').value); });
 $('#url').addEventListener('input', function(){ $('#go').disabled = state.busy || !$('#url').value.trim(); });
 $('#allBtn').onclick = function(){ translateChapter(); };
